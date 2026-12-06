@@ -4062,9 +4062,10 @@ function getCircleName(circleId) {
 
 // ==========================================================================
 // القسم المالي: التقارير المالية (إيرادات/مصروفات) + مسير الرواتب
-// الصلاحيات: المديرة تُعدّل كل شيء. المعلمة المعيَّنة "مسؤولة مالية" (isFinance)
-// ترى الإيرادات/المصروفات بدون تعديل، وتستطيع فقط إضافة/تعديل "الزيادة" لبقية
-// المعلمات في مسير الرواتب (وليس لنفسها، ولا لمكافآتهن الأساسية)
+// الصلاحيات: المديرة تُعدّل الإيرادات والمصروفات. المعلمة المعيَّنة "مسؤولة مالية" (isFinance)
+// ترى الإيرادات/المصروفات بدون تعديل.
+// مسير الرواتب (بقرار الإدارة العامة): تطّلع عليه المديرة فقط دون تعديل، ولا تراه أي معلمة.
+// تعديله يكون من برنامج الرجال (المدير والمعلم المالي هناك عبر زر "مسير النساء")
 // ==========================================================================
 
 function isFinanceAdminUser() {
@@ -4085,7 +4086,22 @@ function isFinanceTeacherUser() {
   );
 }
 
+// تبويب المسير يظهر للمديرة فقط
+function applyPayrollTabVisibility() {
+  const btnPayroll = document.getElementById("tab-btn-finance-payroll");
+  const isAdmin = isFinanceAdminUser();
+  if (btnPayroll) btnPayroll.style.display = isAdmin ? "" : "none";
+  if (!isAdmin) {
+    const boxPayroll = document.getElementById("box-finance-payroll");
+    const tbody = document.getElementById("payroll-tbody");
+    if (tbody) tbody.innerHTML = "";
+    if (boxPayroll && boxPayroll.style.display === "block")
+      switchFinanceSubTab("reports");
+  }
+}
+
 window.switchFinanceSubTab = function (tab) {
+  if (tab === "payroll" && !isFinanceAdminUser()) tab = "reports";
   const btnReports = document.getElementById("tab-btn-finance-reports");
   const btnPayroll = document.getElementById("tab-btn-finance-payroll");
   const boxReports = document.getElementById("box-finance-reports");
@@ -4119,6 +4135,7 @@ window.switchFinanceSubTab = function (tab) {
 };
 
 window.renderFinanceReports = function () {
+  applyPayrollTabVisibility();
   const revBody = document.getElementById("finance-revenues-tbody");
   const expBody = document.getElementById("finance-expenses-tbody");
   if (!revBody || !expBody) return;
@@ -4344,11 +4361,11 @@ window.renderPayrollTable = function () {
   const month = monthInput.value;
   const workdaysInMonth = countWorkdaysInMonth(month);
 
-  const isAdmin = isFinanceAdminUser();
-  const isFinTeacher = isFinanceTeacherUser();
-  const currentUserTeacherId = window.currentUser
-    ? window.currentUser.teacherId || window.currentUser.id
-    : null;
+  // المسير للمديرة اطلاعاً فقط، ولا يظهر لأي معلمة
+  if (!isFinanceAdminUser()) {
+    tbody.innerHTML = "";
+    return;
+  }
 
   const teachers = (window.appStore.teachers || []).filter(
     (t) => t.status !== "suspended",
@@ -4379,27 +4396,15 @@ window.renderPayrollTable = function () {
       const deduction = dailyRate * absentDays;
       const total = Math.max(0, baseSalary - deduction + bonus);
 
-      const canEditBase = isAdmin;
-      const canEditBonus =
-        isAdmin || (isFinTeacher && t.id !== currentUserTeacherId);
-
       return `
       <tr>
         <td style="font-weight:700; text-align:right;">${escapeHtml(t.name)}</td>
-        <td>${
-          canEditBase
-            ? `<input type="number" step="0.01" min="0" class="form-control" style="width:110px; display:inline-block;" value="${baseSalary}" onchange="savePayrollField('${t.id}', '${month}', 'baseSalary', this.value)">`
-            : fmt(baseSalary)
-        }</td>
+        <td>${fmt(baseSalary)}</td>
         <td>${fmt(dailyRate)}</td>
         <td style="color:#2e7d32; font-weight:700;">${presentDays}</td>
         <td style="color:#c62828; font-weight:700;">${absentDays}</td>
         <td style="color:#1565c0; font-weight:700;">${excusedDays}</td>
-        <td>${
-          canEditBonus
-            ? `<input type="number" step="0.01" class="form-control" style="width:100px; display:inline-block;" value="${bonus}" onchange="savePayrollField('${t.id}', '${month}', 'bonus', this.value)">`
-            : fmt(bonus)
-        }</td>
+        <td>${fmt(bonus)}</td>
         <td style="font-weight:900; color:var(--primary-brown);">${fmt(total)}</td>
       </tr>
     `;
@@ -4407,40 +4412,9 @@ window.renderPayrollTable = function () {
     .join("");
 };
 
-window.savePayrollField = function (teacherId, month, field, value) {
-  const isAdmin = isFinanceAdminUser();
-  const isFinTeacher = isFinanceTeacherUser();
-  const currentUserTeacherId = window.currentUser
-    ? window.currentUser.teacherId || window.currentUser.id
-    : null;
-
-  if (field === "baseSalary" && !isAdmin) {
-    alert("⚠️ تعديل المكافأة الأساسية متاح للمديرة فقط.");
-    renderPayrollTable();
-    return;
-  }
-  if (
-    field === "bonus" &&
-    !(isAdmin || (isFinTeacher && teacherId !== currentUserTeacherId))
-  ) {
-    alert("⚠️ غير مصرح لكِ بهذا التعديل.");
-    renderPayrollTable();
-    return;
-  }
-
-  const id = `payroll_${teacherId}_${month}`;
-  let rec = (window.appStore.payroll || []).find((p) => p.id === id);
-  if (!rec) {
-    rec = { id, teacherId, month, baseSalary: 0, bonus: 0 };
-    if (!window.appStore.payroll) window.appStore.payroll = [];
-    window.appStore.payroll.push(rec);
-  }
-  rec[field] = parseFloat(value) || 0;
-  rec.updatedBy = window.currentUser?.name || "";
-  rec.updatedAt = Date.now();
-
-  if (typeof saveToCloud === "function") saveToCloud("payroll", id, rec);
-  if (typeof saveLocalStore === "function") saveLocalStore();
+window.savePayrollField = function () {
+  // المسير هنا للاطلاع فقط (تعديله من برنامج الرجال): لا يُحفظ أي تعديل من هذا البرنامج
+  alert("⚠️ مسير الرواتب للاطلاع فقط.");
   renderPayrollTable();
 };
 

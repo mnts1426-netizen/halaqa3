@@ -578,7 +578,7 @@ window.handleSaveMyProfile = function (e) {
 
   if (typeof saveLocalStore === "function") saveLocalStore();
   try {
-    localStorage.setItem("HALAQAT_SESSION_USER", JSON.stringify(user));
+    localStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
   } catch (err) {}
 
   if (typeof updateSidebarUserAvatar === "function")
@@ -658,9 +658,9 @@ window.doLogin = function (user, isAutoSession = false) {
   }
 
   try {
-    localStorage.setItem("HALAQAT_SESSION_USER", JSON.stringify(user));
+    localStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
     if (!isAutoSession) {
-      localStorage.setItem("HALAQAT_SESSION_TIME", Date.now().toString());
+      localStorage.setItem(SESSION_TIME_KEY, Date.now().toString());
     }
     if (typeof saveLocalStore === "function") saveLocalStore();
   } catch (e) {
@@ -670,7 +670,7 @@ window.doLogin = function (user, isAutoSession = false) {
   // مؤقت الخروج التلقائي الصارم بعد ساعتين (7,200,000 مللي ثانية) لأسباب أمنية
   if (window.autoLogoutTimer) clearTimeout(window.autoLogoutTimer);
   const sessionStartTime = parseInt(
-    localStorage.getItem("HALAQAT_SESSION_TIME") || Date.now().toString(),
+    localStorage.getItem(SESSION_TIME_KEY) || Date.now().toString(),
     10,
   );
   const elapsed = Date.now() - sessionStartTime;
@@ -999,18 +999,92 @@ function syncHeaderDateTime() {
   }
 }
 
+// مفتاح جلسة خاص ببرنامج النساء. برنامج النساء وبرنامج الرجال على نفس النطاق فيتشاركان
+// تخزين الجهاز، وكانا يحفظان الجلسة بنفس الاسم، فمن دخل أحدهما يدخل الآخر بنفس الصلاحية
+const SESSION_USER_KEY = "HALAQA3_SESSION_USER";
+const SESSION_TIME_KEY = "HALAQA3_SESSION_TIME";
+const LEGACY_SESSION_USER_KEY = "HALAQAT_SESSION_USER";
+const LEGACY_SESSION_TIME_KEY = "HALAQAT_SESSION_TIME";
+// مفاتيح لا يكتبها إلا برنامج الرجال: وجود أحدها يعني أن برنامج الرجال فُتح على هذا الجهاز
+const OTHER_APP_DB_KEY = "HALAQAT_ALHUDA_DB_V1";
+const OTHER_APP_MARKER_KEYS = [
+  OTHER_APP_DB_KEY,
+  "HALAQAT_DATA_STORAGE_V1",
+  "HALAQAT_SYNC_STATE_V1",
+  "HALAQAT_LAST_CLOUD_SYNC_AT",
+  "HALAQAT_PENDING_WRITES_V1",
+  "HALAQA2_SESSION_USER",
+];
+
+// مدى انطباق الجلسة على بيانات برنامج: 0 لا تنطبق، 1 نفس الرقم، +1 نفس الاسم، +1 نفس الرقم السري
+function scoreSessionAgainstStore(user, store) {
+  if (!user || !store) return 0;
+  const ids = [user.id, user.userId, user.teacherId]
+    .filter(Boolean)
+    .map(String);
+  if (!ids.length) return 0;
+  let best = 0;
+  ["users", "teachers", "students"].forEach((col) => {
+    (Array.isArray(store[col]) ? store[col] : []).forEach((r) => {
+      if (!r || !r.id || !ids.includes(String(r.id))) return;
+      let s = 1;
+      if (user.name && r.name && String(user.name).trim() === String(r.name).trim())
+        s++;
+      if (user.pass && r.pass && String(user.pass) === String(r.pass)) s++;
+      if (s > best) best = s;
+    });
+  });
+  return best;
+}
+
+// نقل الجلسة القديمة (الاسم المشترك) إلى اسم برنامج النساء مرة واحدة، بشرط أن تكون فعلاً
+// جلسة هذا البرنامج، فلا تخرج أي مستخدمة من حسابها ولا يدخل حساب من برنامج الرجال إلى هنا
+function migrateLegacySession() {
+  try {
+    if (localStorage.getItem(SESSION_USER_KEY)) return;
+    const raw = localStorage.getItem(LEGACY_SESSION_USER_KEY);
+    if (!raw) return;
+    const user = JSON.parse(raw);
+    if (!user || typeof user !== "object") return;
+    const otherAppUsedHere = OTHER_APP_MARKER_KEYS.some(
+      (k) => localStorage.getItem(k) !== null,
+    );
+    let adopt = !otherAppUsedHere; // البرنامج الآخر لم يُفتح هنا: الجلسة لنا حتماً
+    if (!adopt) {
+      let ownStore = null;
+      let otherStore = null;
+      try {
+        ownStore = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      } catch (e) {}
+      try {
+        otherStore = JSON.parse(localStorage.getItem(OTHER_APP_DB_KEY) || "null");
+      } catch (e) {}
+      const mine = scoreSessionAgainstStore(user, ownStore || window.appStore);
+      const theirs = scoreSessionAgainstStore(user, otherStore);
+      adopt = mine > 0 && mine > theirs;
+    }
+    if (!adopt) return; // جلسة برنامج الرجال: تبقى له، ولا تُستعمل هنا
+    localStorage.setItem(SESSION_USER_KEY, raw);
+    const t = localStorage.getItem(LEGACY_SESSION_TIME_KEY);
+    if (t) localStorage.setItem(SESSION_TIME_KEY, t);
+    localStorage.removeItem(LEGACY_SESSION_USER_KEY);
+    localStorage.removeItem(LEGACY_SESSION_TIME_KEY);
+  } catch (e) {}
+}
+
 function checkSavedSession() {
-  const savedUserStr = localStorage.getItem("HALAQAT_SESSION_USER");
+  migrateLegacySession();
+  const savedUserStr = localStorage.getItem(SESSION_USER_KEY);
   const sessionTime = parseInt(
-    localStorage.getItem("HALAQAT_SESSION_TIME") || "0",
+    localStorage.getItem(SESSION_TIME_KEY) || "0",
     10,
   );
   const twoHoursMs = 2 * 60 * 60 * 1000;
 
   if (savedUserStr) {
     if (sessionTime && Date.now() - sessionTime > twoHoursMs) {
-      localStorage.removeItem("HALAQAT_SESSION_USER");
-      localStorage.removeItem("HALAQAT_SESSION_TIME");
+      localStorage.removeItem(SESSION_USER_KEY);
+      localStorage.removeItem(SESSION_TIME_KEY);
       showMainLoginView();
       return;
     }
@@ -2330,7 +2404,7 @@ window.handleUserProfileSave = function (e) {
 
   if (typeof saveLocalStore === "function") saveLocalStore();
 
-  localStorage.setItem("HALAQAT_SESSION_USER", JSON.stringify(user));
+  localStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
 
   const nameEl = document.getElementById("current-user-name");
   const welcomeEl = document.getElementById("welcome-message");
@@ -2345,8 +2419,8 @@ window.handleUserProfileSave = function (e) {
 window.handleLogout = function () {
   window.currentUser = null;
   if (window.autoLogoutTimer) clearTimeout(window.autoLogoutTimer);
-  localStorage.removeItem("HALAQAT_SESSION_USER");
-  localStorage.removeItem("HALAQAT_SESSION_TIME");
+  localStorage.removeItem(SESSION_USER_KEY);
+  localStorage.removeItem(SESSION_TIME_KEY);
   showMainLoginView();
 };
 

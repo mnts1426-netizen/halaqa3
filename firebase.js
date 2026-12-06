@@ -637,8 +637,18 @@ const ON_DEMAND_RENDER = {
 // استماعاً دائماً. تُستدعى من refreshActiveView في app.js دون أن تحجب عرض
 // البيانات الموجودة أصلاً (تُعيد الرسم فقط بعد اكتمال الجلب).
 window.refreshOnDemandCollections = async function (viewId) {
-  const names = ON_DEMAND_COLLECTIONS[viewId];
+  let names = ON_DEMAND_COLLECTIONS[viewId];
   if (!dbFirestore || !names) return;
+  // مسير الرواتب للمديرة فقط: لا يُنزَّل على جوال أي معلمة، ويُمسح إن وُجد منه شيء قديم
+  const isAdminUser =
+    window.currentUser && window.currentUser.role === SAFE_ROLES.ADMIN;
+  if (!isAdminUser && names.includes("payroll")) {
+    names = names.filter((n) => n !== "payroll");
+    if ((window.appStore.payroll || []).length) {
+      window.appStore.payroll = [];
+      saveLocalStore();
+    }
+  }
   try {
     const snaps = await Promise.all(
       names.map((name) => dbFirestore.collection(name).get()),
