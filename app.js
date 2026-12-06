@@ -1,13 +1,12 @@
 /**
  * ==========================================================================
  * app.js - المحرك الرئيسي للنظام، الصلاحيات، التحقق الصارم بالرقم السري، وبوابة الطالبة
- * دار المُهتدية النسائية — جامع الهدى
  * ==========================================================================
  */
 
 window.currentUser = null;
 
-// المخزن العام
+// المخزن العام الشامل
 window.appStore = window.appStore || {
   users: [],
   students: [],
@@ -59,6 +58,7 @@ window.ROLE_PERMISSIONS = {
     "view-accounts",
     "view-tests",
     "view-reports",
+    "view-remote-tasmeea",
     "view-finance",
     "view-notifications",
     "view-settings",
@@ -126,7 +126,140 @@ document.addEventListener("DOMContentLoaded", () => {
   checkSavedSession();
 });
 
-// دالة تسجيل الدخول الموحدة مع التحقق الصارم من كلمة المرور
+// المتصفحات التي لا تدعم إخفاء النص بالنقاط: يرجع الحقل كلمة مرور عادية حتى لا يظهر مكشوفاً
+document.addEventListener("DOMContentLoaded", () => {
+  const canMask =
+    window.CSS &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("-webkit-text-security", "disc");
+  if (!canMask) {
+    document
+      .querySelectorAll('input[data-masked-password="1"]')
+      .forEach((el) => {
+        el.type = "password";
+      });
+  }
+});
+
+// سؤال المتصفح "حفظ كلمة المرور؟" يظهر فقط بعد تغيير الشخص لكلمة مرور حسابه (المتصفحات
+// الداعمة: Chrome وEdge)، وليس عند كل تسجيل دخول
+window.offerBrowserToSavePassword = function (user, newPass) {
+  try {
+    if (!user || !newPass || !window.PasswordCredential || !navigator.credentials)
+      return;
+    const loginId = user.username || user.nationalId || user.phone;
+    if (!loginId) return;
+    navigator.credentials
+      .store(
+        new PasswordCredential({
+          id: String(loginId),
+          password: String(newPass),
+          name: user.name || String(loginId),
+        }),
+      )
+      .catch(() => {});
+  } catch (e) {}
+};
+
+// محرك توثيق عمليات المعلمات في النظام
+window.logTeacherActivity = function (
+  action,
+  details,
+  teacherName,
+  circleName,
+) {
+  if (!window.appStore.teacherLogs) window.appStore.teacherLogs = [];
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const timeStr = now.toLocaleTimeString("ar-SA", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  const newLog = {
+    id: "tlog_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+    action: action || "إجراء",
+    details: details || "",
+    teacherName:
+      teacherName || (window.currentUser ? window.currentUser.name : "معلمة"),
+    circleName: circleName || "—",
+    date: dateStr,
+    time: timeStr,
+    timestamp: Date.now(),
+  };
+
+  window.appStore.teacherLogs.unshift(newLog);
+  if (window.appStore.teacherLogs.length > 100) {
+    window.appStore.teacherLogs = window.appStore.teacherLogs.slice(0, 100);
+  }
+
+  if (typeof saveToCloud === "function") {
+    saveToCloud("teacherLogs", newLog.id, newLog);
+  }
+  if (typeof saveLocalStore === "function") saveLocalStore();
+
+  if (typeof renderTeacherLogsTable === "function") renderTeacherLogsTable();
+};
+
+// ==========================================================================
+// حظر الحسابات الموقوفة: الطالبة الموقوف (مؤرشف) أو طلب الالتحاق غير المقبول بعد، والمعلمة
+// الموقوف، لا يدخلون بأي طريقة (برقم الهوية أو الجوال أو اسم المستخدم)، ومن كان داخلاً
+// منهم يُخرج عند فتح البرنامج أو بعد المزامنة التالية. المديرة وحساب الشاشة لا يُحظران.
+// ==========================================================================
+const BLOCKED_ACCOUNT_STATUSES = ["archived", "suspended", "pending"];
+function isBlockedAccountStatus(status) {
+  return BLOCKED_ACCOUNT_STATUSES.includes(String(status || "").trim());
+}
+
+window.isAccountBlocked = function (sessionUser) {
+  if (!sessionUser) return false;
+  const role = sessionUser.role;
+  if (role !== window.ROLES.STUDENT && role !== window.ROLES.TEACHER)
+    return false;
+  const users = window.appStore?.users || [];
+  // حساب الدخول المرتبط: يُعدّ موقوفاً فقط إذا أوقفه المديرة صراحةً (موقوف/مؤرشف) في كل نسخه.
+  // حالة "قيد المراجعة" في حساب الدخول لا تمنع: الحسابات القديمة التي أُنشئت تلقائياً لطلبات
+  // التحاق ثم قبلها المديرة تبقى قادرة على الدخول، والمرجع في القبول هو سجل الطالبة نفسه
+  const userRecsBlocked = (ids) => {
+    const recs = users.filter((u) => ids.includes(u.id));
+    return (
+      recs.length > 0 &&
+      recs.every((u) =>
+        ["archived", "suspended"].includes(String(u.status || "").trim()),
+      )
+    );
+  };
+
+  if (role === window.ROLES.STUDENT) {
+    const student = (window.appStore?.students || []).find(
+      (st) => st.id === sessionUser.id,
+    );
+    if (student && isBlockedAccountStatus(student.status)) return true;
+    return userRecsBlocked([sessionUser.id]);
+  }
+
+  const teacher = (window.appStore?.teachers || []).find(
+    (t) =>
+      t.id === sessionUser.teacherId ||
+      t.id === sessionUser.id ||
+      (sessionUser.userId && t.userId === sessionUser.userId),
+  );
+  if (teacher && isBlockedAccountStatus(teacher.status)) return true;
+  const ids = [sessionUser.userId, teacher && teacher.userId].filter(Boolean);
+  return ids.length > 0 && userRecsBlocked(ids);
+};
+
+window.enforceBlockedAccountLogout = function () {
+  const user = window.currentUser;
+  if (user && window.isAccountBlocked(user)) {
+    alert("⚠️ هذا الحساب موقوف حالياً. يرجى مراجعة إدارة الدار.");
+    if (typeof handleLogout === "function") handleLogout();
+    return true;
+  }
+  return false;
+};
+
+// دالة تسجيل الدخول الموحدة مع التحقق الصارم
 window.handleLoginFormSubmit = function (e) {
   if (e && e.preventDefault) e.preventDefault();
 
@@ -149,7 +282,7 @@ window.handleLoginFormSubmit = function (e) {
 
   const userLower = userVal.toLowerCase();
 
-  // 1. حساب المديرة الرئيسية
+  // 1. حساب المديرة الرئيسي
   if (
     userLower === "admin" ||
     userVal === "123456" ||
@@ -160,18 +293,33 @@ window.handleLoginFormSubmit = function (e) {
   ) {
     const adminUser = (window.appStore?.users || []).find(
       (u) =>
-        u.username === "123456" ||
-        u.username === "admin" ||
-        u.role === window.ROLES.ADMIN,
-    ) || {
-      id: "u_admin_main",
-      name: "المديرة",
-      role: window.ROLES.ADMIN,
-      username: userVal,
-      pass: "1234",
-      phone: "0500000000",
-      createdAt: Date.now(),
-    };
+        !u._localSeed &&
+        (u.username === "123456" ||
+          u.username === "admin" ||
+          u.role === window.ROLES.ADMIN),
+    );
+
+    // جهاز بياناته غير موثوقة (جديد أو جوال ولي أمر) أو لا يوجد فيه إلا الحساب الافتراضي:
+    // يُتحقق من الحساب في الخادم نفسه، ولا يُقبل الرقم الافتراضي 1234
+    if (
+      typeof verifyPrivilegedLogin === "function" &&
+      (!adminUser ||
+        (typeof isFullDataTrusted === "function" && !isFullDataTrusted()))
+    ) {
+      verifyPrivilegedLogin("admin", userVal, passVal).then((res) => {
+        if (res.ok) doLogin(res.user, false);
+        else if (res.reason === "offline")
+          alert(
+            "📶 تعذّر التحقق من حساب المديرة الآن. تأكدي من اتصال الإنترنت ثم أعيدي المحاولة.",
+          );
+        else alert("❌ الرقم السري للمديرة غير صحيح!");
+      });
+      return false;
+    }
+    if (!adminUser) {
+      alert("❌ الرقم السري للمديرة غير صحيح!");
+      return false;
+    }
 
     const expectedAdminPass = adminUser.pass || "1234";
     if (passVal !== expectedAdminPass) {
@@ -183,18 +331,34 @@ window.handleLoginFormSubmit = function (e) {
     return false;
   }
 
-  // 2. حساب شاشة نجمات التميز الأسبوعي
+  // 2. حساب شاشة نجمات التميز
   if (userVal === "121212") {
     const screenUser = (window.appStore?.users || []).find(
-      (u) => u.username === "121212" && u.role === window.ROLES.SCREEN,
-    ) || {
-      id: "u_screen_fixed",
-      name: "نجمات التميز الأسبوعي",
-      role: window.ROLES.SCREEN,
-      username: "121212",
-      pass: "1234",
-      createdAt: Date.now(),
-    };
+      (u) =>
+        !u._localSeed &&
+        u.username === "121212" &&
+        u.role === window.ROLES.SCREEN,
+    );
+
+    if (
+      typeof verifyPrivilegedLogin === "function" &&
+      (!screenUser ||
+        (typeof isFullDataTrusted === "function" && !isFullDataTrusted()))
+    ) {
+      verifyPrivilegedLogin("screen", userVal, passVal).then((res) => {
+        if (res.ok) doLogin(res.user, false);
+        else if (res.reason === "offline")
+          alert(
+            "📶 تعذّر التحقق من حساب الشاشة الآن. تأكدي من اتصال الإنترنت ثم أعيدي المحاولة.",
+          );
+        else alert("❌ الرقم السري لشاشة التميز غير صحيح!");
+      });
+      return false;
+    }
+    if (!screenUser) {
+      alert("❌ الرقم السري لشاشة التميز غير صحيح!");
+      return false;
+    }
 
     const expectedScreenPass = screenUser.pass || "1234";
     if (passVal !== expectedScreenPass) {
@@ -217,7 +381,15 @@ window.handleLoginFormSubmit = function (e) {
   );
 
   if (foundTeacher) {
-    if (foundTeacher.status === "suspended") {
+    if (
+      foundTeacher.status === "suspended" ||
+      window.isAccountBlocked({
+        role: window.ROLES.TEACHER,
+        id: foundTeacher.id,
+        teacherId: foundTeacher.id,
+        userId: foundTeacher.userId,
+      })
+    ) {
       alert("⚠️ هذا الحساب موقوف حالياً.");
       return false;
     }
@@ -261,8 +433,15 @@ window.handleLoginFormSubmit = function (e) {
   );
 
   if (foundStudent) {
-    if (foundStudent.status === "archived") {
-      alert("⚠️ هذا الحساب موقوف (مؤرشف).");
+    if (
+      foundStudent.status === "archived" ||
+      window.isAccountBlocked({ role: window.ROLES.STUDENT, id: foundStudent.id })
+    ) {
+      alert(
+        foundStudent.status === "pending"
+          ? "⚠️ طلب الالتحاق لم يُقبل بعد من إدارة الدار."
+          : "⚠️ هذا الحساب موقوف (مؤرشف).",
+      );
       return false;
     }
 
@@ -275,6 +454,13 @@ window.handleLoginFormSubmit = function (e) {
 
     const expectedStudentPass = studentUserRec ? studentUserRec.pass : "1111";
     if (passVal !== expectedStudentPass) {
+      // جهاز لم تكتمل فيه البيانات (مثل جوال ولي أمر): قد يكون الداخل معلماً رقمه يطابق جوال
+      // طالب، فتُحمَّل البيانات أولاً ثم تُعاد المحاولة مرة واحدة
+      if (
+        typeof ensureFullDataThenRetry === "function" &&
+        ensureFullDataThenRetry(() => handleLoginFormSubmit())
+      )
+        return false;
       alert("❌ الرقم السري للطالبة غير صحيح! (الرقم السري الافتراضي: 1111)");
       return false;
     }
@@ -293,10 +479,48 @@ window.handleLoginFormSubmit = function (e) {
   }
 
   // 5. حسابات المستخدمين العامة
+  // الحساب الاحتياطي المحلي (1234) لا يُقبل من هنا أبداً، والمدير والشاشة لا يدخلان من هنا إلا
+  // بالتحقق نفسه المستعمل في طريقهما (من الخادم إن لم تكن بيانات الجهاز كاملة وموثوقة)
   const users = window.appStore?.users || [];
   const foundUser = users.find(
-    (u) => u.username === userVal || u.phone === userVal || u.id === userVal,
+    (u) =>
+      u &&
+      !u._localSeed &&
+      (u.username === userVal || u.phone === userVal || u.id === userVal),
   );
+
+  if (
+    foundUser &&
+    (foundUser.role === window.ROLES.ADMIN ||
+      foundUser.role === window.ROLES.SCREEN)
+  ) {
+    const kind = foundUser.role === window.ROLES.ADMIN ? "admin" : "screen";
+    const trusted =
+      typeof isFullDataTrusted === "function" && isFullDataTrusted();
+    if (trusted && foundUser.pass) {
+      if (passVal !== String(foundUser.pass)) {
+        alert("❌ الرقم السري غير صحيح!");
+        return false;
+      }
+      doLogin(foundUser, false);
+      return false;
+    }
+    if (typeof verifyPrivilegedLogin !== "function") {
+      alert("❌ الرقم السري غير صحيح!");
+      return false;
+    }
+    verifyPrivilegedLogin(kind, String(foundUser.username || ""), passVal).then(
+      (res) => {
+        if (res.ok) doLogin(res.user, false);
+        else if (res.reason === "offline")
+          alert(
+            "📶 تعذّر التحقق من الحساب الآن. تأكدي من اتصال الإنترنت ثم أعيدي المحاولة.",
+          );
+        else alert("❌ الرقم السري غير صحيح!");
+      },
+    );
+    return false;
+  }
 
   if (foundUser) {
     const expectedPass =
@@ -306,9 +530,38 @@ window.handleLoginFormSubmit = function (e) {
       alert("❌ الرقم السري غير صحيح!");
       return false;
     }
+    // هذا المسار كان يُدخل أي حساب بلا فحص لحالته (فيدخل الطالبة الموقوف عبر اسم المستخدم)
+    if (
+      (foundUser.role === window.ROLES.STUDENT ||
+        foundUser.role === window.ROLES.TEACHER) &&
+      (["archived", "suspended"].includes(
+        String(foundUser.status || "").trim(),
+      ) ||
+        window.isAccountBlocked({
+          ...foundUser,
+          teacherId: foundUser.teacherId || foundUser.id,
+          userId: foundUser.id,
+        }))
+    ) {
+      alert("⚠️ هذا الحساب موقوف حالياً. يرجى مراجعة إدارة الدار.");
+      return false;
+    }
     doLogin(foundUser, false);
     return false;
   }
+
+  // لم يُعثر عليه في بيانات الجهاز: ربما لم تكتمل بعد (جهاز جديد) - يُبحث عن الطالبة في الخادم
+  // مباشرة، أو تُنتظر مزامنة البيانات، ثم تُعاد المحاولة مرة واحدة
+  if (
+    typeof tryCloudStudentLookupThenRetry === "function" &&
+    tryCloudStudentLookupThenRetry(userVal, () => handleLoginFormSubmit())
+  )
+    return false;
+  if (
+    typeof ensureFullDataThenRetry === "function" &&
+    ensureFullDataThenRetry(() => handleLoginFormSubmit())
+  )
+    return false;
 
   alert(
     "⚠️ اسم المستخدم أو رقم الهوية غير مسجل بالنظام. يرجى مراجعة إدارة الدار.",
@@ -316,7 +569,7 @@ window.handleLoginFormSubmit = function (e) {
   return false;
 };
 
-// دالة تسجيل دخول الطالبة مع التحقق الصارم من الرقم السري
+// دالة تسجيل دخول الطالبة
 window.handleStudentLoginFormSubmit = function (e) {
   if (e && e.preventDefault) e.preventDefault();
   const identifier = (
@@ -346,8 +599,15 @@ window.handleStudentLoginFormSubmit = function (e) {
   );
 
   if (foundStudent) {
-    if (foundStudent.status === "archived") {
-      alert("⚠️ هذا الحساب موقوف (مؤرشف).");
+    if (
+      foundStudent.status === "archived" ||
+      window.isAccountBlocked({ role: window.ROLES.STUDENT, id: foundStudent.id })
+    ) {
+      alert(
+        foundStudent.status === "pending"
+          ? "⚠️ طلب الالتحاق لم يُقبل بعد من إدارة الدار."
+          : "⚠️ هذا الحساب موقوف (مؤرشف).",
+      );
       return false;
     }
 
@@ -377,65 +637,34 @@ window.handleStudentLoginFormSubmit = function (e) {
     return false;
   }
 
-  alert("⚠️ رقم الهوية أو الجوال غير مسجل بالنظام. يرجى مراجعة إدارة الدار.");
+  if (
+    typeof tryCloudStudentLookupThenRetry === "function" &&
+    tryCloudStudentLookupThenRetry(identifier, () =>
+      handleStudentLoginFormSubmit(),
+    )
+  )
+    return false;
+
+  alert(
+    "⚠️ رقم الهوية أو الجوال غير مسجل بالنظام. يرجى مراجعة إدارة الدار.",
+  );
   return false;
 };
 
-// محرك توثيق عمليات المعلمات في النظام
-window.logTeacherActivity = function (
-  action,
-  details,
-  teacherName,
-  circleName,
-) {
-  if (!window.appStore.teacherLogs) window.appStore.teacherLogs = [];
-  const now = new Date();
-  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const timeStr = now.toLocaleTimeString("ar-SA", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  const newLog = {
-    id: "tlog_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-    action: action || "إجراء",
-    details: details || "",
-    teacherName:
-      teacherName || (window.currentUser ? window.currentUser.name : "معلمة"),
-    circleName: circleName || "—",
-    date: dateStr,
-    time: timeStr,
-    timestamp: Date.now(),
-  };
-
-  window.appStore.teacherLogs.unshift(newLog);
-  if (window.appStore.teacherLogs.length > 100) {
-    window.appStore.teacherLogs = window.appStore.teacherLogs.slice(0, 100);
-  }
-
-  if (typeof saveToCloud === "function") {
-    saveToCloud("teacherLogs", newLog.id, newLog);
-  }
-  if (typeof saveLocalStore === "function") saveLocalStore();
-
-  if (typeof renderTeacherLogsTable === "function") renderTeacherLogsTable();
-};
-
 // عرض صورة الحساب الشخصية في الشريط الجانبي إن وُجدت، وإلا الحرف الأول من الاسم كافتراضي
-window.updateSidebarUserAvatar = function (user, fallbackLetter) {
+window.updateSidebarUserAvatar = function (user) {
   const avatarEl = document.getElementById("current-user-avatar");
   if (!avatarEl) return;
 
-  if (user && user.photoURL) {
-    avatarEl.innerHTML = `<img src="${user.photoURL}" alt="صورة الحساب" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">`;
+  if (user && safeImageDataUrl(user.photoURL)) {
+    avatarEl.innerHTML = `<img src="${escapeHtml(safeImageDataUrl(user.photoURL))}" alt="صورة الحساب" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">`;
   } else {
     avatarEl.innerHTML = "";
-    avatarEl.textContent =
-      fallbackLetter || (user && user.name ? user.name.charAt(0) : "م");
+    avatarEl.textContent = user && user.name ? user.name.charAt(0) : "م";
   }
 };
 
-// تعديل بياناتي الشخصية (متاح للمديرة والمعلمة والطالبة لأنفسهن): كلمة المرور والصورة
+// تعديل بياناتي الشخصية (متاح للمديرة والمعلمة والطالبة لأنفسهم): كلمة المرور والصورة
 window._pendingMyProfilePhotoDataUrl = null;
 window._pendingMyProfilePhotoRemoved = false;
 
@@ -548,11 +777,17 @@ window.handleSaveMyProfile = function (e) {
       u.username === user.username,
   );
 
+  // تُرسل الصورة وكلمة المرور فقط (لا السجل كاملاً): نسخة الجوال قد تكون قديمة فكانت تُرجع
+  // أرشفة المديرة للطالبة أو نقله لحلقة أخرى. ولا يتغيّر ختم وقت النسخة المحلية حتى تصلها
+  // تعديلات المديرة الأحدث
+  const partialOpts = { keepLocalStamp: true };
   if (userRec) {
     if (newPass) userRec.pass = newPass;
     userRec.photoURL = newPhotoURL || null;
+    const userPatch = { id: userRec.id, photoURL: userRec.photoURL };
+    if (newPass) userPatch.pass = newPass;
     if (typeof saveToCloud === "function")
-      saveToCloud("users", userRec.id, userRec);
+      saveToCloud("users", userRec.id, userPatch, false, partialOpts);
   }
 
   if (user.role === window.ROLES.STUDENT) {
@@ -560,7 +795,13 @@ window.handleSaveMyProfile = function (e) {
     if (stu) {
       stu.photoURL = newPhotoURL || null;
       if (typeof saveToCloud === "function")
-        saveToCloud("students", stu.id, stu);
+        saveToCloud(
+          "students",
+          stu.id,
+          { id: stu.id, photoURL: stu.photoURL },
+          false,
+          partialOpts,
+        );
     }
   } else if (user.role === window.ROLES.TEACHER) {
     const teach = (window.appStore?.teachers || []).find(
@@ -569,7 +810,13 @@ window.handleSaveMyProfile = function (e) {
     if (teach) {
       teach.photoURL = newPhotoURL || null;
       if (typeof saveToCloud === "function")
-        saveToCloud("teachers", teach.id, teach);
+        saveToCloud(
+          "teachers",
+          teach.id,
+          { id: teach.id, photoURL: teach.photoURL },
+          false,
+          partialOpts,
+        );
     }
   }
 
@@ -594,9 +841,11 @@ window.handleSaveMyProfile = function (e) {
   window._pendingMyProfilePhotoRemoved = false;
 
   closeModal("modal-edit-my-profile");
+  if (newPass) offerBrowserToSavePassword(user, newPass);
   alert("✅ تم حفظ تعديلات حسابكِ بنجاح!");
 };
 
+// دالة اعتماد الجلسة وتوثيق آخر دخول بشكل دائم ومؤقت الخروج بعد ساعتين
 window.doLogin = function (user, isAutoSession = false) {
   if (!user) return;
 
@@ -617,8 +866,16 @@ window.doLogin = function (user, isAutoSession = false) {
     );
     if (teacherObj) {
       teacherObj.lastLogin = loginTimestampStr;
+      // يُرسل وقت آخر دخول فقط (وليس السجل كاملاً) حتى لا تُكتب نسخة الجهاز القديمة فوق تعديل
+      // أحدث أجراه المديرة على السجل نفسه
       if (typeof saveToCloud === "function")
-        saveToCloud("teachers", teacherObj.id, teacherObj);
+        saveToCloud(
+          "teachers",
+          teacherObj.id,
+          { id: teacherObj.id, lastLogin: loginTimestampStr },
+          false,
+          { keepLocalStamp: true },
+        );
     }
     user.lastLogin = loginTimestampStr;
 
@@ -640,7 +897,13 @@ window.doLogin = function (user, isAutoSession = false) {
     if (stuObj) {
       stuObj.lastLogin = loginTimestampStr;
       if (typeof saveToCloud === "function")
-        saveToCloud("students", stuObj.id, stuObj);
+        saveToCloud(
+          "students",
+          stuObj.id,
+          { id: stuObj.id, lastLogin: loginTimestampStr },
+          false,
+          { keepLocalStamp: true },
+        );
     }
     user.lastLogin = loginTimestampStr;
   }
@@ -651,10 +914,16 @@ window.doLogin = function (user, isAutoSession = false) {
       (user.userId && u.id === user.userId) ||
       u.username === user.username,
   );
-  if (userRec) {
+  if (userRec && !userRec._localSeed) {
     userRec.lastLogin = loginTimestampStr;
     if (typeof saveToCloud === "function")
-      saveToCloud("users", userRec.id, userRec);
+      saveToCloud(
+        "users",
+        userRec.id,
+        { id: userRec.id, lastLogin: loginTimestampStr },
+        false,
+        { keepLocalStamp: true },
+      );
   }
 
   try {
@@ -667,22 +936,9 @@ window.doLogin = function (user, isAutoSession = false) {
     console.warn(e);
   }
 
-  // مؤقت الخروج التلقائي الصارم بعد ساعتين (7,200,000 مللي ثانية) لأسباب أمنية
+  // لا خروج تلقائي بعد مدة (بقرار الإدارة): يبقى المستخدم داخلاً حتى يضغط "تسجيل الخروج"
+  // بنفسه. على الأجهزة المشتركة يجب الضغط على "خروج" يدوياً
   if (window.autoLogoutTimer) clearTimeout(window.autoLogoutTimer);
-  const sessionStartTime = parseInt(
-    localStorage.getItem(SESSION_TIME_KEY) || Date.now().toString(),
-    10,
-  );
-  const elapsed = Date.now() - sessionStartTime;
-  const twoHoursMs = 2 * 60 * 60 * 1000;
-  const remaining = Math.max(0, twoHoursMs - elapsed);
-
-  window.autoLogoutTimer = setTimeout(() => {
-    alert(
-      "⚠️ انتهت جلستكِ الحالية (مرت ساعتان). تم تسجيل الخروج تلقائياً لأسباب أمنية.",
-    );
-    handleLogout();
-  }, remaining);
 
   const loginView = document.getElementById("view-login");
   const stuLoginView = document.getElementById("view-student-login");
@@ -706,12 +962,7 @@ window.doLogin = function (user, isAutoSession = false) {
   const avatarEl = document.getElementById("current-user-avatar");
   const welcomeEl = document.getElementById("welcome-message");
 
-  const displayName =
-    user.role === window.ROLES.ADMIN
-      ? user.name || "المديرة"
-      : user.name || "مستخدمة";
-
-  if (nameEl) nameEl.textContent = displayName;
+  if (nameEl) nameEl.textContent = user.name || "مستخدم";
   if (roleEl) {
     roleEl.textContent =
       user.role === window.ROLES.ADMIN
@@ -722,12 +973,9 @@ window.doLogin = function (user, isAutoSession = false) {
             ? "نجمات التميز"
             : "طالبة";
   }
-  if (typeof updateSidebarUserAvatar === "function") {
-    updateSidebarUserAvatar(user, displayName ? displayName.charAt(0) : "م");
-  } else if (avatarEl) {
-    avatarEl.textContent = displayName ? displayName.charAt(0) : "م";
-  }
-  if (welcomeEl) welcomeEl.textContent = `مرحباً ${displayName}`;
+  if (typeof updateSidebarUserAvatar === "function")
+    updateSidebarUserAvatar(user);
+  if (welcomeEl) welcomeEl.textContent = `مرحباً ${user.name || ""}`;
 
   try {
     syncHeaderDateTime();
@@ -738,8 +986,108 @@ window.doLogin = function (user, isAutoSession = false) {
   }
 
   adjustSidebarAndViewsForRole(user.role);
+
+  // الطالبة/ولي الأمر: تحميل بيانات الطالبة فقط. المديرة/المعلمة: التحديث اللحظي بين الأجوال
+  if (typeof startLiveUpdatesForUser === "function") startLiveUpdatesForUser(user);
+  if (typeof updateDataLoadingOverlay === "function") updateDataLoadingOverlay();
+  if (typeof updatePendingWritesIndicator === "function")
+    updatePendingWritesIndicator();
 };
 
+// حساب الشاشة: عند الدخول يُطلب ملء الشاشة فوراً (تنجح مباشرة بعد ضغط زر الدخول). وإن رفضها
+// المتصفح (مثلاً عند إعادة فتح الصفحة بجلسة محفوظة) تُفعَّل عند أول نقرة أو ضغطة مفتاح.
+// وبعد ذلك أي نقرة/لمسة على الشاشة تُخرج من الحساب وتعيد صفحة الدخول.
+function startScreenAccountFullscreen() {
+  const target = document.getElementById("mosque-screen-grid");
+  if (!target) return;
+  const request =
+    target.requestFullscreen ||
+    target.webkitRequestFullscreen ||
+    target.msRequestFullscreen;
+
+  const isScreenUser = () =>
+    window.currentUser && window.currentUser.role === window.ROLES.SCREEN;
+
+  window.__screenWantsFullscreen = !!request;
+  // viaTap: محاولة ناتجة عن لمسة. إن رفضها المتصفح حتى مع اللمسة فملء الشاشة غير متاح على
+  // هذا الجهاز، فتُصبح اللمسة التالية للخروج من الحساب كالمعتاد
+  window.__screenTryEnter = (viaTap) => {
+    if (!request || document.fullscreenElement || !isScreenUser()) return;
+    const onFail = () => {
+      window.__screenWantsFullscreen = !viaTap;
+    };
+    try {
+      const result = request.call(target);
+      if (result && typeof result.then === "function") {
+        result
+          .then(() => {
+            // زر Esc في لوحة المفاتيح لا يُخرج من ملء الشاشة (حيث يدعم المتصفح ذلك)
+            try {
+              if (navigator.keyboard && navigator.keyboard.lock) {
+                navigator.keyboard.lock(["Escape"]).catch(() => {});
+              }
+            } catch (e) {}
+          })
+          .catch(onFail);
+      }
+    } catch (e) {
+      onFail();
+    }
+  };
+
+  window.__screenTryEnter(false);
+
+  if (window.__screenAccountBound) return;
+  window.__screenAccountBound = true;
+
+  document.addEventListener(
+    "click",
+    () => {
+      if (!isScreenUser()) return;
+      // أول نقرة بعد رفض المتصفح لملء الشاشة تُدخل ملء الشاشة فقط ولا تُخرج من الحساب
+      if (!document.fullscreenElement && window.__screenWantsFullscreen) {
+        window.__screenWantsFullscreen = false;
+        window.__screenTryEnter(true);
+        return;
+      }
+      if (
+        document.fullscreenElement &&
+        typeof exitScreenFullscreenIfActive === "function"
+      ) {
+        exitScreenFullscreenIfActive();
+      }
+      handleLogout();
+    },
+    true,
+  );
+
+  document.addEventListener(
+    "keydown",
+    () => {
+      if (
+        isScreenUser() &&
+        !document.fullscreenElement &&
+        window.__screenWantsFullscreen
+      ) {
+        window.__screenWantsFullscreen = false;
+        window.__screenTryEnter(true);
+      }
+    },
+    true,
+  );
+
+  document.addEventListener("fullscreenchange", () => {
+    if (document.fullscreenElement) {
+      window.__screenWantsFullscreen = false;
+    } else if (isScreenUser()) {
+      // خرجت الشاشة من ملء الشاشة بغير اللمسة (مثلاً من المتصفح نفسه): تبقى داخل الحساب،
+      // واللمسة التالية تعيدها لملء الشاشة بدل الخروج من الحساب
+      window.__screenWantsFullscreen = true;
+    }
+  });
+}
+
+// ضبط القائمة الجانبية وإتاحة التسميع كاملاً لمديرة الدار
 function adjustSidebarAndViewsForRole(role) {
   const adminNav = document.querySelector(".role-section-admin");
   const studentNav = document.querySelector(".role-section-student");
@@ -747,12 +1095,28 @@ function adjustSidebarAndViewsForRole(role) {
   const mainContent = document.querySelector(".main-content");
   const topHeader = document.querySelector(".top-header");
 
+  document.body.classList.toggle(
+    "screen-only-mode",
+    role === window.ROLES.SCREEN,
+  );
+
+  // خيارات القوائم الخاصة بالمديرة (مثل التقرير المالي): تُخفى وتُعطَّل لغير المديرة
+  document.querySelectorAll("option.nav-admin-only").forEach((opt) => {
+    const hide = role !== window.ROLES.ADMIN;
+    opt.hidden = hide;
+    opt.disabled = hide;
+    if (hide && opt.selected && opt.parentElement) {
+      opt.parentElement.selectedIndex = 0;
+    }
+  });
+
   if (role === window.ROLES.SCREEN) {
+    // حساب الشاشة: لوحة التميز فقط بملء الشاشة بلا قائمة جانبية ولا ترويسة ولا أزرار
     if (adminNav) adminNav.style.display = "none";
     if (studentNav) studentNav.style.display = "none";
-    if (sidebar) sidebar.style.display = "flex";
-    if (mainContent) mainContent.style.marginRight = "";
-    if (topHeader) topHeader.style.display = "flex";
+    if (sidebar) sidebar.style.display = "none";
+    if (mainContent) mainContent.style.marginRight = "0";
+    if (topHeader) topHeader.style.display = "none";
 
     const pwaBarScreen = document.getElementById("pwa-install-notify-bar");
     if (pwaBarScreen) pwaBarScreen.style.display = "none";
@@ -763,6 +1127,9 @@ function adjustSidebarAndViewsForRole(role) {
     } catch (e) {
       console.warn(e);
     }
+    startScreenAccountFullscreen();
+    // الاستماع للتغييرات فقط (بدل مزامنة كاملة دورية) لتقليل القراءات
+    if (typeof startScreenLiveSync === "function") startScreenLiveSync();
   } else if (role === window.ROLES.STUDENT) {
     if (sidebar) sidebar.style.display = "none";
     if (mainContent) mainContent.style.marginRight = "0";
@@ -798,9 +1165,18 @@ function adjustSidebarAndViewsForRole(role) {
             t.isFinance === true,
         ));
 
+    // اسم خانة التسميع في القائمة: "كشف الطالبات" عند المعلمة، و"التسميع" عند المديرة
+    const tasmeeaNavLabel = document.querySelector(
+      '.sidebar .nav-link[data-target="view-tasmeea"] span',
+    );
+    if (tasmeeaNavLabel) {
+      tasmeeaNavLabel.textContent =
+        role === window.ROLES.TEACHER ? "كشف الطالبات" : "التسميع";
+    }
+
     if (role === window.ROLES.TEACHER) {
-      // إخفاء كل عناصر (nav-admin-only) في كامل الصفحة وليس فقط الشريط الجانبي
-      // (تشمل: سجل عمليات المعلمات، بطاقات لوحة تحكم خاصة بالإدارة، خيار المستهدف بالإشعار...)
+      // إخفاء كل عناصر (نav-admin-only) في كامل الصفحة وليس فقط الشريط الجانبي
+      // (تشمل: سجل عمليات المعلمات، بطاقات لوحة تحكم خاصة بالإدارة، خيار المستهدفة بالإشعار...)
       document.querySelectorAll(".nav-admin-only").forEach((el) => {
         el.style.display = "none";
       });
@@ -817,18 +1193,15 @@ function adjustSidebarAndViewsForRole(role) {
         financeNav.style.display = isFinancialTeacher ? "flex" : "none";
       }
     } else {
-      // إظهار كافة عناصر الإدارة (استخدام "" بدل "flex" ليرجع كل عنصر لنمط العرض
-      // الطبيعي الخاص به من ملف style.css بدل فرض flex على عناصر ليست كذلك أصلاً)
+      // إظهار كافة عناصر الإدارة ورابط التسميع للمديرة أيضاً
+      // (استخدام "" بدل "flex" ليرجع كل عنصر لنمط العرض الطبيعي الخاص به من ملف style.css)
       document.querySelectorAll(".nav-admin-only").forEach((el) => {
         el.style.display = "";
       });
-      document.querySelectorAll(".sidebar .nav-teacher-only").forEach((el) => {
-        el.style.display = "none";
-      });
-      // إظهار رابط التسميع للمديرة أيضاً رغم تصنيفه (خاص بالمعلمات) - لتتمكن من
-      // تسجيل التسميع بنفسها لأي حلقة عند الحاجة
       document
-        .querySelectorAll('.sidebar .nav-link[data-target="view-tasmeea"]')
+        .querySelectorAll(
+          '.sidebar .nav-link[data-target="view-tasmeea"], .sidebar .nav-link[data-target="view-tasmeea-kashf"]',
+        )
         .forEach((el) => {
           el.style.display = "flex";
         });
@@ -848,6 +1221,14 @@ function adjustSidebarAndViewsForRole(role) {
 window.navigateTo = function (targetViewId) {
   if (!window.currentUser) {
     showMainLoginView();
+    return;
+  }
+
+  // التسميع عن بعد: للمديرة فقط في هذه المرحلة التجريبية
+  if (
+    targetViewId === "view-remote-tasmeea" &&
+    window.currentUser.role !== window.ROLES.ADMIN
+  ) {
     return;
   }
 
@@ -949,7 +1330,8 @@ function applyAppIdentity() {
   const orgName = settings.orgName || "دار المُهتدية النسائية";
   const mosqueName = settings.subTitle || "جامع الهدى";
   const logoNew = settings.logoNew || "logo12.jpeg";
-  const logoLogin = "logo111.png"; // تثبيت الشعار المعتمد لشاشة الدخول بدقة
+  const logoOld = settings.logoOld || "";
+  const logoLogin = "logo111.png"; // تثبيت الشعار المعتمد لشاشة الدخول
   const directorName = settings.directorName || "المديرة";
   const location = settings.location || "";
   const radius = settings.radius || 50;
@@ -975,6 +1357,11 @@ function applyAppIdentity() {
 
   const printLogoNew = document.getElementById("print-logo-new");
   if (printLogoNew) printLogoNew.src = logoNew;
+  const printLogoOld = document.getElementById("print-logo-old");
+  if (printLogoOld) {
+    if (logoOld) printLogoOld.src = logoOld;
+    else printLogoOld.style.display = "none";
+  }
 
   const printDirector = document.getElementById("print-director-name");
   if (printDirector) printDirector.textContent = directorName;
@@ -990,106 +1377,26 @@ function syncHeaderDateTime() {
   const headerDateEl = document.getElementById("header-date");
   if (headerDateEl) {
     const now = new Date();
-    headerDateEl.textContent = now.toLocaleDateString("ar-SA", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
+    headerDateEl.textContent = `${now.toLocaleDateString("ar-SA", { weekday: "long" })}، ${formatHijriDate(now)}`;
   }
 }
 
-// مفتاح جلسة خاص ببرنامج النساء. برنامج النساء وبرنامج الرجال على نفس النطاق فيتشاركان
-// تخزين الجهاز، وكانا يحفظان الجلسة بنفس الاسم، فمن دخل أحدهما يدخل الآخر بنفس الصلاحية
-const SESSION_USER_KEY = "HALAQA3_SESSION_USER";
-const SESSION_TIME_KEY = "HALAQA3_SESSION_TIME";
-const LEGACY_SESSION_USER_KEY = "HALAQAT_SESSION_USER";
-const LEGACY_SESSION_TIME_KEY = "HALAQAT_SESSION_TIME";
-// مفاتيح لا يكتبها إلا برنامج الرجال: وجود أحدها يعني أن برنامج الرجال فُتح على هذا الجهاز
-const OTHER_APP_DB_KEY = "HALAQAT_ALHUDA_DB_V1";
-const OTHER_APP_MARKER_KEYS = [
-  OTHER_APP_DB_KEY,
-  "HALAQAT_DATA_STORAGE_V1",
-  "HALAQAT_SYNC_STATE_V1",
-  "HALAQAT_LAST_CLOUD_SYNC_AT",
-  "HALAQAT_PENDING_WRITES_V1",
-  "HALAQA2_SESSION_USER",
-];
-
-// مدى انطباق الجلسة على بيانات برنامج: 0 لا تنطبق، 1 نفس الرقم، +1 نفس الاسم، +1 نفس الرقم السري
-function scoreSessionAgainstStore(user, store) {
-  if (!user || !store) return 0;
-  const ids = [user.id, user.userId, user.teacherId]
-    .filter(Boolean)
-    .map(String);
-  if (!ids.length) return 0;
-  let best = 0;
-  ["users", "teachers", "students"].forEach((col) => {
-    (Array.isArray(store[col]) ? store[col] : []).forEach((r) => {
-      if (!r || !r.id || !ids.includes(String(r.id))) return;
-      let s = 1;
-      if (user.name && r.name && String(user.name).trim() === String(r.name).trim())
-        s++;
-      if (user.pass && r.pass && String(user.pass) === String(r.pass)) s++;
-      if (s > best) best = s;
-    });
-  });
-  return best;
-}
-
-// نقل الجلسة القديمة (الاسم المشترك) إلى اسم برنامج النساء مرة واحدة، بشرط أن تكون فعلاً
-// جلسة هذا البرنامج، فلا تخرج أي مستخدمة من حسابها ولا يدخل حساب من برنامج الرجال إلى هنا
-function migrateLegacySession() {
-  try {
-    if (localStorage.getItem(SESSION_USER_KEY)) return;
-    const raw = localStorage.getItem(LEGACY_SESSION_USER_KEY);
-    if (!raw) return;
-    const user = JSON.parse(raw);
-    if (!user || typeof user !== "object") return;
-    const otherAppUsedHere = OTHER_APP_MARKER_KEYS.some(
-      (k) => localStorage.getItem(k) !== null,
-    );
-    let adopt = !otherAppUsedHere; // البرنامج الآخر لم يُفتح هنا: الجلسة لنا حتماً
-    if (!adopt) {
-      let ownStore = null;
-      let otherStore = null;
-      try {
-        ownStore = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-      } catch (e) {}
-      try {
-        otherStore = JSON.parse(localStorage.getItem(OTHER_APP_DB_KEY) || "null");
-      } catch (e) {}
-      const mine = scoreSessionAgainstStore(user, ownStore || window.appStore);
-      const theirs = scoreSessionAgainstStore(user, otherStore);
-      adopt = mine > 0 && mine > theirs;
-    }
-    if (!adopt) return; // جلسة برنامج الرجال: تبقى له، ولا تُستعمل هنا
-    localStorage.setItem(SESSION_USER_KEY, raw);
-    const t = localStorage.getItem(LEGACY_SESSION_TIME_KEY);
-    if (t) localStorage.setItem(SESSION_TIME_KEY, t);
-    localStorage.removeItem(LEGACY_SESSION_USER_KEY);
-    localStorage.removeItem(LEGACY_SESSION_TIME_KEY);
-  } catch (e) {}
-}
-
+// فحص الجلسة وتوثيق آخر دخول
 function checkSavedSession() {
-  migrateLegacySession();
+  // الجلسة المحفوظة لا تنتهي بمرور الوقت (لا خروج تلقائي)، وتنتهي فقط بتسجيل الخروج
+  if (typeof migrateLegacySession === "function") migrateLegacySession();
   const savedUserStr = localStorage.getItem(SESSION_USER_KEY);
-  const sessionTime = parseInt(
-    localStorage.getItem(SESSION_TIME_KEY) || "0",
-    10,
-  );
-  const twoHoursMs = 2 * 60 * 60 * 1000;
 
   if (savedUserStr) {
-    if (sessionTime && Date.now() - sessionTime > twoHoursMs) {
-      localStorage.removeItem(SESSION_USER_KEY);
-      localStorage.removeItem(SESSION_TIME_KEY);
-      showMainLoginView();
-      return;
-    }
     try {
       const user = JSON.parse(savedUserStr);
+      // حساب أُوقف بعد دخول صاحبه: لا تُستعاد جلسته
+      if (window.isAccountBlocked(user)) {
+        localStorage.removeItem(SESSION_USER_KEY);
+        localStorage.removeItem(SESSION_TIME_KEY);
+        showMainLoginView();
+        return;
+      }
       doLogin(user, true);
     } catch (e) {
       showMainLoginView();
@@ -1099,7 +1406,6 @@ function checkSavedSession() {
   }
 }
 
-// دالة فحص التميز الأسبوعي الصارمة
 function checkStudentCurrentWeekTamayuz(studentId, weekOffset = 0) {
   const now = new Date();
   const dayOfWeek = now.getDay();
@@ -1128,7 +1434,7 @@ function checkStudentCurrentWeekTamayuz(studentId, weekOffset = 0) {
       (t) => t.studentId === studentId && t.date === day,
     );
     // لا يوجد سجل تسميع مُعتمَد فعلياً لهذا اليوم = يُعامل كـ"يعيد" (يمنع مرور طالبة
-    // "مُرحَّل تلقائياً" لها لم يُعتمد لها شيء فعلياً من قبل المعلمة كمتميزة)
+    // "مُرحَّل تلقائياً" لم يُعتمد له شيء فعلياً من قبل المعلمة كمتميزة)
     if (!tasm) {
       return false;
     }
@@ -1193,7 +1499,9 @@ window.handleTeacherSelfCheckIn = function () {
 
   const attId =
     user.role === window.ROLES.ADMIN ? "admin_main" : user.teacherId || user.id;
-  const todayStr = new Date().toISOString().split("T")[0];
+  // تاريخ اليوم بالتوقيت المحلي (يعتمد عليه مسير الرواتب)
+  const nowD = new Date();
+  const todayStr = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, "0")}-${String(nowD.getDate()).padStart(2, "0")}`;
   const nowTime = new Date().toLocaleTimeString("ar-SA", {
     hour: "2-digit",
     minute: "2-digit",
@@ -1207,6 +1515,19 @@ window.handleTeacherSelfCheckIn = function () {
   if (record && record.status === "present") {
     alert(
       `ℹ️ لقد تم تسجيل حضوركِ مسبقاً اليوم في تمام الساعة (${record.time || nowTime}).`,
+    );
+    return;
+  }
+  // حالة سجّلها المديرة لهذا المعلمة اليوم (غائبة أو مستأذنة أو متأخرة) لا يغيّرها المعلمة بنفسه
+  if (
+    user.role !== window.ROLES.ADMIN &&
+    record &&
+    record.status &&
+    record.updatedBy === "admin"
+  ) {
+    const labels = { absent: "غائبة", excused: "مستأذنة", late: "متأخرة" };
+    alert(
+      `ℹ️ حالتك اليوم مسجّلة من الإدارة (${labels[record.status] || record.status}). لتعديلها يرجى مراجعة المديرة.`,
     );
     return;
   }
@@ -1251,24 +1572,34 @@ window.handleTeacherSelfCheckIn = function () {
       record.status = "present";
       record.time = nowTime;
       record.notes = noteText;
+      record.updatedBy = "self";
     }
 
     if (typeof saveToCloud === "function") {
-      saveToCloud("teacherAttendance", record.id, record);
+      saveToCloud("teacherAttendance", record.id, {
+        id: record.id,
+        teacherId: record.teacherId || attId,
+        teacherName: record.teacherName || user.name,
+        date: record.date || todayStr,
+        time: record.time,
+        status: record.status,
+        notes: record.notes,
+        updatedBy: "self",
+      });
     }
     if (typeof saveLocalStore === "function") saveLocalStore();
 
     alert(
-      `✅ تم تسجيل حضوركِ بنجاح في تمام الساعة (${nowTime})! بارك الله في جهودكِ.`,
+      `✅ تم تسجيل حضوركِ بنجاح في تمام الساعة (${nowTime})! تقبل الله طاعتكم.`,
     );
     renderDashboardView();
   };
 
-  // تعطيل التحقق الفعلي من المسافة الجغرافية بناءً على طلب الإدارة (نفس قرار برنامج
-  // الرجال): يبقى إعداد "موقع الدار" والخريطة وزر "موقعي الحالي" في الإعدادات ظاهرين
-  // ويعملان بشكل طبيعي تماماً كما هي، لكن تحضير المعلمة/المديرة الذاتي لا يُقيَّد فعلياً
-  // بأي مسافة حقيقية عن ذلك الموقع بعد الآن - يمكن تسجيل الحضور من أي مكان دون أي تنبيه
-  // أو فرق ملحوظ في الواجهة أو الرسائل
+  // تعطيل التحقق الفعلي من المسافة الجغرافية بناءً على طلب الإدارة: يبقى إعداد "موقع
+  // الدار" والخريطة وزر "موقعي الحالي" في الإعدادات ظاهرين ويعملان بشكل طبيعي تماماً
+  // كما هي، لكن تحضير المعلمة/المديرة الذاتي لا يُقيَّد فعلياً بأي مسافة حقيقية عن ذلك
+  // الموقع بعد الآن - يمكن تسجيل الحضور من أي مكان (نفس مسار "لم يُعتمد موقع بعد" أدناه
+  // يُستخدم دائماً) دون أي تنبيه أو فرق ملحوظ في الواجهة أو الرسائل
   const enforceLocationCheck = false;
 
   if (enforceLocationCheck && mosqueLat !== null && mosqueLng !== null) {
@@ -1279,7 +1610,7 @@ window.handleTeacherSelfCheckIn = function () {
       return;
     }
 
-    alert("📡 جاري التحقق من موقعكِ الفعلي وقربكِ من الدار...");
+    alert("📡 جاري التحقق من موقعكِ الفعلي وقربكِ من المسجد...");
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -1291,7 +1622,7 @@ window.handleTeacherSelfCheckIn = function () {
 
         if (distance > allowedRadius) {
           alert(
-            `⚠️ تعذر تسجيل الحضور:\nأنتِ خارج النطاق المسموح به للدار!\n\nالمسافة الحالية عن الدار: (${distance} متر)\nالحد الأقصى المسموح به: (${allowedRadius} متر).`,
+            `⚠️ تعذر تسجيل الحضور:\nأنتِ خارج النطاق المسموح به للدار!\n\nالمسافة الحالية عن المسجد: (${distance} متر)\nالحد الأقصى المسموح به: (${allowedRadius} متر).`,
           );
           return;
         }
@@ -1307,6 +1638,8 @@ window.handleTeacherSelfCheckIn = function () {
       { enableHighAccuracy: true, timeout: 10000 },
     );
   } else {
+    // لم يُعتمد موقع جغرافي للدار بعد - يتم التحضير مباشرة دون التحقق من الموقع
+    // (تحضير الموقع سيُفعَّل تلقائياً فور اعتماد الإدارة لموقع الجامع لاحقاً من الإعدادات)
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -1325,9 +1658,113 @@ window.handleTeacherSelfCheckIn = function () {
 };
 
 // بناء وعرض شاشة وبوابة الطالبة
+// بطاقة إشعار واحدة بصفحة الطالبة - دالة مشتركة لعرض إشعارات اليوم والقديمة بنفس الشكل
+function studentNotifCardHtml(n) {
+  return `
+    <div class="mb-2 p-2" style="background:#fbf8ff; border: 1px solid var(--border-color); border-radius: 6px;">
+      <div class="flex-between">
+        <strong style="color:var(--primary-brown); font-size:0.92rem;">${escapeHtml(n.title) || "تنبيه"}</strong>
+        <small class="text-muted">${escapeHtml(n.createdAt ? formatHijriDate(n.createdAt) : formatHijriInText(n.date || ""))}</small>
+      </div>
+      <p style="margin: 4px 0 0 0; font-size: 0.88rem; color: #333;">${escapeHtml(n.body) || ""}</p>
+      <div style="font-size:0.75rem; color:#777; margin-top:3px;">المرسل: ${escapeHtml(n.sender) || "إدارة الدار"}</div>
+    </div>
+  `;
+}
+
+// كشف/إخفاء قائمة الإشعارات القديمة بصفحة الطالبة (محفوظة مسبقاً بالصفحة، لا تحتاج
+// إعادة قراءة أو حساب - فقط تبديل عرض القسمين المُجهَّزين أصلاً)
+window.toggleOldStudentNotifs = function () {
+  const el = document.getElementById("student-old-notifs-section");
+  const btn = document.getElementById("student-old-notifs-toggle-btn");
+  if (!el) return;
+  const isHidden = el.style.display === "none";
+  el.style.display = isHidden ? "block" : "none";
+  if (btn) btn.textContent = isHidden ? "🔼 إخفاء القديمة" : "📜 إظهار الإشعارات القديمة";
+};
+
+// كشف/إخفاء سجل حضور الأيام السابقة بصفحة الطالبة (نفس مبدأ الإشعارات القديمة)
+window.toggleStudentAttendanceHistory = function () {
+  const el = document.getElementById("student-att-history-section");
+  const btn = document.getElementById("student-att-history-toggle-btn");
+  if (!el) return;
+  const isHidden = el.style.display === "none";
+  el.style.display = isHidden ? "block" : "none";
+  if (btn) btn.textContent = isHidden ? "🔼 إخفاء السجل" : "📜 عرض حضور الأيام السابقة";
+};
+
+// كشف/إخفاء سجل التسميع للأيام السابقة بصفحة الطالبة (نفس المبدأ)
+window.toggleStudentTasmeeaHistory = function () {
+  const el = document.getElementById("student-tasmeea-history-section");
+  const btn = document.getElementById("student-tasmeea-history-toggle-btn");
+  if (!el) return;
+  const isHidden = el.style.display === "none";
+  el.style.display = isHidden ? "block" : "none";
+  if (btn) btn.textContent = isHidden ? "🔼 إخفاء السجل" : "📜 إظهار سجل الأيام السابقة";
+};
+
+// صندوق إحصائية واحد بصفحة الطالبة - دالة مشتركة لتفادي تكرار نفس القالب 16 مرة
+function studentStatBox(label, value, color) {
+  return `
+      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
+        <span class="stat-label" style="font-size: 0.78rem;">${label}</span>
+        <h3 class="stat-value" style="font-size: 1.35rem; color: ${color};">${value}</h3>
+      </div>
+  `;
+}
+
+// هل هذا الإشعار لهذا الطالب؟ العام، أو لحلقته، أو موجّه له برقمه. المطابقة بالاسم فقط للإشعارات
+// القديمة التي ليس فيها رقم، وبالاسم الكامل المطابق تماماً (كان جزء من الاسم يكفي فيصل الإشعار
+// لطالبة آخر اسمه مشابه)
+window.isNotificationForStudent = function (n, student) {
+  if (!n || !student) return false;
+  const rec = String(n.recipient || "").trim();
+  if (rec === "all" || rec === "students") return true;
+  if (n.circleId && studentInCircle(student, String(n.circleId))) return true;
+  if (rec === "specific_student") {
+    const tId = String(n.targetId || "").trim();
+    if (tId) {
+      return [student.id, student.nationalId, student.phone, student.parentPhone]
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+        .includes(tId);
+    }
+    const tName = String(n.targetName || "").trim();
+    const sName = String(student.name || "").trim();
+    return Boolean(tName) && tName === sName;
+  }
+  return false;
+};
+
 function renderStudentData() {
   if (!window.currentUser || window.currentUser.role !== window.ROLES.STUDENT)
     return;
+
+  // أول تحميل لبيانات الطالبة على هذا الجهاز: رسالة انتظار بدل أصفار توحي بأن البيانات حُذفت،
+  // ورسالة واضحة مع زر إعادة المحاولة إن تعذّر التحميل
+  const dataStatus = window.studentDataStatus;
+  if (dataStatus === "loading" || dataStatus === "error") {
+    const box = document.getElementById("view-student-home");
+    if (box) {
+      box.innerHTML = `
+        <div class="card mb-3" style="padding: 2rem 1.25rem; text-align: center; border-radius: 12px;">
+          ${
+            dataStatus === "loading"
+              ? `<div style="font-size: 2rem;"></div>
+                 <h3 style="color: var(--primary-brown); font-weight: 800; margin: 0.5rem 0;">جاري تحميل بيانات الطالبة...</h3>
+                 <p class="text-muted" style="margin: 0;">لحظات من فضلك، البيانات محفوظة ولم يُحذف منها شيء.</p>`
+              : `<div style="font-size: 2rem;"></div>
+                 <h3 style="color: #c62828; font-weight: 800; margin: 0.5rem 0;">تعذّر تحميل بيانات الطالبة الآن</h3>
+                 <p class="text-muted" style="margin: 0 0 1rem;">البيانات محفوظة ولم يُحذف منها شيء. تأكدي من اتصال الإنترنت ثم أعيدي المحاولة.</p>
+                 <button type="button" class="btn btn-primary" onclick="startStudentScopedSync(window.currentUser)">إعادة المحاولة</button>`
+          }
+          <div style="margin-top: 1rem;">
+            <button type="button" class="btn btn-danger btn-sm" onclick="handleLogout()">تسجيل الخروج</button>
+          </div>
+        </div>`;
+    }
+    return;
+  }
 
   const studentId = window.currentUser.id;
   const student =
@@ -1349,6 +1786,9 @@ function renderStudentData() {
     (a) => a.status === "present" || a.status === "late",
   ).length;
   const absentCount = studentAtt.filter((a) => a.status === "absent").length;
+  const excusedCount = studentAtt.filter(
+    (a) => a.status === "excused",
+  ).length;
 
   const tamayuzCount = calculateActualQualifiedTamayuzWeeksCount(studentId);
 
@@ -1391,13 +1831,25 @@ function renderStudentData() {
   const tilawaJayyid = countRating(studentTasmeea, "tilawaRating", "جيد");
   const tilawaRe = countRating(studentTasmeea, "tilawaRating", "يعيد");
 
-  const isDistinguishedThisWeek = checkStudentCurrentWeekTamayuz(studentId);
+  // رسالة التميز: تظهر من الخميس إلى الأربعاء التالي عن أسبوع (الأحد-الأربعاء) المنتهي،
+  // بنفس أسبوع شاشة العرض
+  const isDistinguishedThisWeek =
+    typeof isStudentTamayuzForWeek === "function"
+      ? isStudentTamayuzForWeek(studentId, "screen_cycle")
+      : checkStudentCurrentWeekTamayuz(studentId);
+  const tamayuzWeekLabel =
+    typeof getTamayuzDisplayWeekLabel === "function"
+      ? getTamayuzDisplayWeekLabel()
+      : "";
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  // تاريخ اليوم بالتوقيت المحلي (toISOString بالتوقيت العالمي كانت تعطي تاريخ الأمس بين
+  // منتصف الليل والثالثة فجراً بتوقيت السعودية)
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
   const todayRecord = studentTasmeea.find((t) => t.date === todayStr) || {};
   const todayAttRecord = studentAtt.find((a) => a.date === todayStr);
 
-  // ترحيل مقرر اليوم تلقائياً من "مقرر الغد" الذي حددته المعلمة آخر مرة، حتى لو تخلّل ذلك أيام غياب
+  // ترحيل مقرر اليوم تلقائياً من "مقرر الغد" الذي حدده المعلمة آخر مرة، حتى لو تخلّل ذلك أيام غياب
   const carriedHifzSurah =
     typeof getCarriedForwardLessonValue === "function"
       ? getCarriedForwardLessonValue(studentId, todayStr, "hifzSurah", "nextHifz")
@@ -1421,17 +1873,34 @@ function renderStudentData() {
         )
       : todayRecord.tilawaSurah;
 
-  const latestTasmWithNext =
-    studentTasmeea
-      .filter((t) => t.nextHifz || t.nextMurajaa || t.nextTilawa)
-      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0] || {};
-
-  const tomorrowHifz =
-    todayRecord.nextHifz || latestTasmWithNext.nextHifz || "لم يحدد بعد";
-  const tomorrowMurajaa =
-    todayRecord.nextMurajaa || latestTasmWithNext.nextMurajaa || "لم يحدد بعد";
-  const tomorrowTilawa =
-    todayRecord.nextTilawa || latestTasmWithNext.nextTilawa || "لم يحدد بعد";
+  // مقرر الغد لكل قسم على حدة: آخر "مقرر غد" حدده المعلمة لهذا القسم بالذات (كان يُؤخذ من
+  // آخر سجل فيه أي مقرر غد، فاعتماد قسم واحد اليوم كان يُظهر القسمين الآخرين "لم يحدد بعد")
+  const latestNextFor = (field) => {
+    const rec = studentTasmeea
+      .filter(
+        (t) =>
+          (t.date || "") <= todayStr &&
+          t[field] &&
+          !(typeof isTasmeeaStopText === "function" && isTasmeeaStopText(t[field])),
+      )
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0];
+    return rec ? rec[field] : "";
+  };
+  // قسم متوقف اليوم: يظهر للطالبة "متوقف" فقط، بلا أي مقرر (لا لليوم ولا للغد) حتى لا يحفظ شيئاً
+  const stoppedToday = (section) =>
+    typeof isTasmeeaSectionStopped === "function" &&
+    isTasmeeaSectionStopped(todayRecord, section);
+  const stoppedBadge =
+    '<span class="badge" style="background:#fff3e0; color:#e65100; font-weight:800;">متوقف</span>';
+  const todayLessonHtml = (section, carried) =>
+    stoppedToday(section) ? stoppedBadge : escapeHtml(carried) || "لم يسجل بعد";
+  const tomorrowFor = (section, field) =>
+    stoppedToday(section)
+      ? stoppedBadge
+      : escapeHtml(latestNextFor(field)) || "لم يحدد بعد";
+  const tomorrowHifz = tomorrowFor("hifz", "nextHifz");
+  const tomorrowMurajaa = tomorrowFor("murajaa", "nextMurajaa");
+  const tomorrowTilawa = tomorrowFor("tilawa", "nextTilawa");
 
   let attStatusBadge =
     '<span class="badge" style="background:#e0e0e0; color:#555;">لم يُسجَّل بعد</span>';
@@ -1447,42 +1916,38 @@ function renderStudentData() {
         '<span class="badge" style="background:#f3e8ff; color:#6b21a8;">🔵 مستأذنة</span>';
   }
 
-  const directNotifs = (window.appStore?.notifications || []).filter((n) => {
-    if (!n) return false;
-    const rec = String(n.recipient || "").trim();
-    if (rec === "all" || rec === "students") return true;
-    if (n.circleId && String(n.circleId) === String(student.circleId))
-      return true;
-    if (rec === "specific_student") {
-      const tId = String(n.targetId || "").trim();
-      const sId = String(student.id || "").trim();
-      const sNat = String(student.nationalId || "").trim();
-      const sPhone = String(student.phone || "").trim();
-      const pPhone = String(student.parentPhone || "").trim();
-      const tName = String(n.targetName || "").trim();
-      const sName = String(student.name || "").trim();
+  // آخر 60 يوماً فقط من سجل حضور الطالبة لعرضها عند الطلب (سجل الحضور يتراكم يومياً
+  // طوال السنة، فلا يصح تحميل كل التاريخ دفعة واحدة كلما فُتحت صفحة الطالبة)
+  const ATT_HISTORY_DISPLAY_CAP = 60;
+  const attHistorySorted = studentAtt
+    .slice()
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+    .slice(0, ATT_HISTORY_DISPLAY_CAP);
+  const attStatusLabels = {
+    present: "🟢 حاضرة",
+    absent: "🔴 غائبة",
+    late: "🟡 متأخرة",
+    excused: "🔵 مستأذنة",
+    "": "— غير محدد —",
+  };
 
-      if (
-        tId &&
-        (tId === sId || tId === sNat || tId === sPhone || tId === pPhone)
-      )
-        return true;
-      if (
-        tName &&
-        sName &&
-        (tName === sName || tName.includes(sName) || sName.includes(tName))
-      )
-        return true;
-    }
-    return false;
-  });
+  // آخر 30 يوماً فقط من سجل التسميع (باستثناء اليوم الحالي المعروض أصلاً بشكل دائم)
+  // لنفس سبب تقييد سجل الحضور أعلاه - تراكم سنوات من البيانات لا يجوز عرضه دفعة واحدة
+  const TASMEEA_HISTORY_DISPLAY_CAP = 30;
+  const tasmeeaHistorySorted = studentTasmeea
+    .filter((t) => t.date && t.date !== todayStr)
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+    .slice(0, TASMEEA_HISTORY_DISPLAY_CAP);
 
-  // ملاحظات المعلمة اليومية في التسميع تُعرض تلقائياً كإشعارات موجهة للطالبة أيضاً
+  const directNotifs = (window.appStore?.notifications || []).filter((n) =>
+    isNotificationForStudent(n, student),
+  );
+
   const tasmeeaTeacherNotes = studentTasmeea
     .filter((t) => t.studentNotes && String(t.studentNotes).trim() !== "")
     .map((t) => ({
       id: `tasm_note_${t.id || t.date}`,
-      title: `💬 توجيه وملاحظة المعلمة (تسميع ${t.date || "اليوم"})`,
+      title: `💬 توجيه وملاحظة المعلمة (تسميع ${t.date ? formatHijriDate(t.date) : "اليوم"})`,
       body: t.studentNotes,
       sender: "معلمة الحلقة",
       date: t.date || "",
@@ -1495,6 +1960,16 @@ function renderStudentData() {
       (b.createdAt || 0) - (a.createdAt || 0) ||
       (b.date || "").localeCompare(a.date || ""),
   );
+
+  // إشعارات اليوم فقط تُعرض افتراضياً؛ "القديمة" تُكشف عند الطلب فقط، ومحدودة بحد
+  // أقصى (لا تُعرض كل تاريخ الحساب دفعة واحدة مهما تراكم مع مرور الشهور والسنوات)
+  const isSameCalendarDay = (ts) =>
+    ts && new Date(ts).toDateString() === new Date().toDateString();
+  const OLD_ITEMS_DISPLAY_CAP = 50;
+  const todayNotifs = studentNotifs.filter((n) => isSameCalendarDay(n.createdAt));
+  const olderNotifs = studentNotifs
+    .filter((n) => !isSameCalendarDay(n.createdAt))
+    .slice(0, OLD_ITEMS_DISPLAY_CAP);
 
   const studentTests = (window.appStore?.tests || []).filter(
     (t) => t.studentId === student.id || t.studentId === studentId,
@@ -1516,19 +1991,35 @@ function renderStudentData() {
   const tamayuzBoxHtml = `
     <div class="card" style="background: linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%); border: 2px solid #b78103; border-radius: 10px; padding: 1.15rem; text-align: center; height: 100%; display: flex; flex-direction: column; justify-content: center; margin-bottom: 0;">
       <h3 style="color: #b78103; font-weight: 900; font-size: 1.15rem; margin-bottom: 4px;">
-        🎉 مبارك حصولكِ على التميز لهذا الأسبوع 🌟
+        مبارك حصولكِ على التميز لهذا الأسبوع 🌟
       </h3>
       <p style="color: #6d4c41; font-size: 0.85rem; margin: 0; font-weight: 700;">
         نظير التزامكِ بحضور 4 أيام كاملة من الأحد للأربعاء وتقييم ممتاز في جميع المقررات.
       </p>
+      ${tamayuzWeekLabel ? `<p style="color: #8d6e63; font-size: 0.75rem; margin: 6px 0 0; font-weight: 700;">${escapeHtml(tamayuzWeekLabel)}</p>` : ""}
     </div>
   `;
+
+  const latestTest = studentTests[0];
+  const testCongratsBoxHtml =
+    hasTests && latestTest
+      ? `
+    <div class="card" style="background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%); border: 2px solid #2e7d32; border-radius: 10px; padding: 1.15rem; text-align: center; height: 100%; display: flex; flex-direction: column; justify-content: center; margin-bottom: 0;">
+      <h3 style="color: #2e7d32; font-weight: 900; font-size: 1.15rem; margin-bottom: 4px;">
+        ${String(latestTest.score ?? "").trim() ? `مبارك حصولكِ على الدرجة (${escapeHtml(latestTest.score)}/100)` : "مبارك لكِ"} 🌟
+      </h3>
+      <p style="color: #33691e; font-size: 0.85rem; margin: 0; font-weight: 700;">
+        في اختبار (${escapeHtml(latestTest.type) || "اختبار مرحلي"}) بتاريخ ${latestTest.date ? formatHijriDate(latestTest.date) : "—"}
+      </p>
+    </div>
+  `
+      : "";
 
   const testsBoxHtml = `
     <div class="card" style="height: 100%; display: flex; flex-direction: column; margin-bottom: 0; padding: 1rem 1.25rem;">
       <div class="card-header flex-between" style="padding-bottom: 0.4rem; margin-bottom: 0.5rem;">
         <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin: 0;">
-          📝 سجل نتائج واختبارات الطالبة
+          سجل نتائج واختبارات الطالبة
         </h3>
         <span class="badge badge-active">${studentTests.length} اختبارات</span>
       </div>
@@ -1548,10 +2039,10 @@ function renderStudentData() {
                 .map(
                   (test) => `
                 <tr>
-                  <td style="font-weight: 700;">${test.type || "اختبار مرحلي"}</td>
-                  <td style="text-align: center; font-weight: 800; color: var(--primary-brown);">${test.score || "0"} / 100</td>
-                  <td style="text-align: center;"><span class="badge badge-active">${test.rating || "ممتاز"}</span></td>
-                  <td>${test.date || "—"}</td>
+                  <td style="font-weight: 700;">${escapeHtml(test.type) || "اختبار مرحلي"}</td>
+                  <td style="text-align: center; font-weight: 800; color: var(--primary-brown);">${formatTestScore(test.score)}</td>
+                  <td style="text-align: center;">${test.rating ? `<span class="badge badge-active">${escapeHtml(test.rating)}</span>` : ""}</td>
+                  <td>${test.date ? escapeHtml(formatHijriDate(test.date)) : "—"}</td>
                 </tr>
               `,
                 )
@@ -1562,21 +2053,6 @@ function renderStudentData() {
       </div>
     </div>
   `;
-
-  const latestTest = studentTests[0];
-  const testCongratsBoxHtml =
-    hasTests && latestTest
-      ? `
-    <div class="card" style="background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%); border: 2px solid #2e7d32; border-radius: 10px; padding: 1.15rem; text-align: center; height: 100%; display: flex; flex-direction: column; justify-content: center; margin-bottom: 0;">
-      <h3 style="color: #2e7d32; font-weight: 900; font-size: 1.15rem; margin-bottom: 4px;">
-        🎉 مبارك حصولكِ على الدرجة (${latestTest.score || "0"}/100) 🌟
-      </h3>
-      <p style="color: #33691e; font-size: 0.85rem; margin: 0; font-weight: 700;">
-        في اختبار (${latestTest.type || "اختبار مرحلي"}) بتاريخ ${latestTest.date || "—"}
-      </p>
-    </div>
-  `
-      : "";
 
   let row1ConditionalHtml = "";
   if (hasTamayuz && hasTests) {
@@ -1593,10 +2069,18 @@ function renderStudentData() {
   }
 
   container.innerHTML = `
+    ${
+      dataStatus === "stale"
+        ? `<div class="card mb-3" style="background:#fff8e1; border:1px solid #f9a825; padding:0.6rem 0.9rem; font-weight:700; font-size:0.85rem; display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+             <span>تعذّر تحديث البيانات الآن، والمعروض آخر بيانات محفوظة على الجهاز.</span>
+             <button type="button" class="btn btn-sm btn-primary" onclick="startStudentScopedSync(window.currentUser)">تحديث</button>
+           </div>`
+        : ""
+    }
     <!-- ترويسة الحساب والمعلومات الأساسية -->
     <div class="card mb-3" style="background: linear-gradient(135deg, var(--primary-brown) 0%, var(--primary-dark) 100%); color: #ffffff; border-radius: 12px; padding: 1.5rem; position: relative; overflow: hidden; box-shadow: 0 4px 15px rgba(0,0,0,0.1);">
       <button onclick="handleLogout()" class="btn btn-danger btn-sm" style="position: absolute; top: 12px; left: 12px; font-size: 0.8rem; padding: 5px 12px; border-radius: 6px; z-index: 10;">
-        🚪 تسجيل الخروج
+        تسجيل الخروج
       </button>
 
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem;">
@@ -1608,164 +2092,177 @@ function renderStudentData() {
             style="width: 56px; height: 56px; margin: 0 auto 6px auto; border-radius: 50%; overflow: hidden; cursor: pointer; background: rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 1.3rem; border: 2px solid rgba(255,255,255,0.5);"
           >
             ${
-              student.photoURL
-                ? `<img src="${student.photoURL}" alt="صورتي" style="width:100%; height:100%; object-fit:cover;">`
+              safeImageDataUrl(student.photoURL)
+                ? `<img src="${escapeHtml(safeImageDataUrl(student.photoURL))}" alt="صورتي" style="width:100%; height:100%; object-fit:cover;">`
                 : (student.name ? student.name.charAt(0) : "؟")
             }
           </div>
           <h2 style="font-size: 1.4rem; font-weight: 900; margin-bottom: 4px;">${escapeHtml(student.name)}</h2>
           <p style="font-size: 0.95rem; opacity: 0.9; margin-bottom: 8px;">دار المُهتدية النسائية — جامع الهدى</p>
           <span style="background: rgba(255, 255, 255, 0.2); padding: 4px 12px; border-radius: 20px; font-size: 0.85rem; font-weight: 700;">
-            🌸 حلقة: ${circleName}
+            حلقة: ${escapeHtml(circleName)}
           </span>
         </div>
       </div>
     </div>
 
-    <!-- تثبيت التطبيق وتفعيل الإشعارات (نسخة خاصة بصفحة الطالبة) -->
+    <!-- تثبيت التطبيق وتفعيل الإشعارات (نسخة خاصة بصفحة الطالبة) - تختفي نهائياً بعد
+         أول تفعيل ناجح (راجعي pwa-notifications.js) بدل الظهور دائماً بلا داعٍ -->
+    ${
+      typeof isPwaInstallBannerDismissed === "function" &&
+      isPwaInstallBannerDismissed()
+        ? ""
+        : `
     <div class="card mb-3" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.9rem 1.25rem;">
       <div>
-        <strong style="color: var(--primary-dark); font-size: 0.92rem;">📲 ثبّتي التطبيق وفعّلي الإشعارات</strong>
+        <strong style="color: var(--primary-teal-dark); font-size: 0.92rem;">ثبّتي التطبيق وفعّلي الإشعارات</strong>
         <div class="js-install-notify-status" style="font-size: 0.75rem; color: #888; margin-top: 2px;"></div>
       </div>
       <button type="button" class="btn btn-primary btn-sm js-install-notify-btn" onclick="handleInstallAndEnableNotifications()">
         تثبيت + تفعيل
       </button>
     </div>
+    `
+    }
 
     <!-- 1. الصف الأول: التميز والاختبارات التفاعلي المشروط -->
     ${row1ConditionalHtml}
 
     <!-- 2. الصف الثاني: الإحصائيات الشاملة للإنجاز والحضور -->
-    <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">📊 الإحصائيات الشاملة للإنجاز والحضور:</h3>
-    <div class="student-stats-report-grid">
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">أيام الحضور</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #2e7d32;">${presentCount}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">أيام الغياب</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #c62828;">${absentCount}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">مرات التميز</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: var(--primary-brown);">${tamayuzCount}</h3>
-      </div>
+    <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">الإحصائيات الشاملة للإنجاز والحضور:</h3>
+    <div class="student-stats-report-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.7rem;">
+      ${studentStatBox("أيام الحضور", presentCount, "#2e7d32")}
+      ${studentStatBox("أيام الغياب", absentCount, "#c62828")}
+      ${studentStatBox("أيام الاستئذان", excusedCount, "#1565c0")}
+      ${studentStatBox("مرات التميز", tamayuzCount, "var(--primary-brown)")}
 
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">الدرس الجديد: ممتاز</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #2e7d32;">${hifzMumtaz}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">مراجعة: ممتاز</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #2e7d32;">${murajaaMumtaz}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">تلاوة: ممتاز</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #2e7d32;">${tilawaMumtaz}</h3>
-      </div>
+      ${studentStatBox("الدرس الجديد: ممتاز", hifzMumtaz, "#2e7d32")}
+      ${studentStatBox("الدرس الجديد: ج.جداً", hifzJayyidJiddan, "#6b21a8")}
+      ${studentStatBox("الدرس الجديد: جيد", hifzJayyid, "#b78103")}
+      ${studentStatBox("الدرس الجديد: يعيد", hifzRe, "#c62828")}
 
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">الدرس الجديد: ج.جداً</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #6b21a8;">${hifzJayyidJiddan}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">مراجعة: ج.جداً</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #6b21a8;">${murajaaJayyidJiddan}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">تلاوة: ج.جداً</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #6b21a8;">${tilawaJayyidJiddan}</h3>
-      </div>
+      ${studentStatBox("المراجعة: ممتاز", murajaaMumtaz, "#2e7d32")}
+      ${studentStatBox("المراجعة: ج.جداً", murajaaJayyidJiddan, "#6b21a8")}
+      ${studentStatBox("المراجعة: جيد", murajaaJayyid, "#b78103")}
+      ${studentStatBox("المراجعة: يعيد", murajaaRe, "#c62828")}
 
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">الدرس الجديد: جيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #b78103;">${hifzJayyid}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">مراجعة: جيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #b78103;">${murajaaJayyid}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">تلاوة: جيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #b78103;">${tilawaJayyid}</h3>
-      </div>
+      ${studentStatBox("التلاوة: ممتاز", tilawaMumtaz, "#2e7d32")}
+      ${studentStatBox("التلاوة: ج.جداً", tilawaJayyidJiddan, "#6b21a8")}
+      ${studentStatBox("التلاوة: جيد", tilawaJayyid, "#b78103")}
+      ${studentStatBox("التلاوة: يعيد", tilawaRe, "#c62828")}
+    </div>
 
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">الدرس الجديد: يعيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #c62828;">${hifzRe}</h3>
+    <!-- صندوق حالة الحضور المستقل (تحت الإحصائيات مباشرة) -->
+    <div
+      class="card mb-3"
+      style="padding: 0.85rem 1.1rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; cursor: pointer;"
+      onclick="toggleStudentAttendanceHistory()"
+      title="اضغطي لعرض سجل الحضور للأيام السابقة"
+    >
+      <div style="display: flex; align-items: center; gap: 0.6rem;">
+        <span style="font-weight: 800; color: var(--primary-brown); font-size: 0.95rem;">حالة الحضور اليوم (${formatHijriDate(todayStr)}):</span>
+        ${attStatusBadge}
       </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">مراجعة: يعيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #c62828;">${murajaaRe}</h3>
-      </div>
-      <div class="stat-card" style="padding: 0.75rem; text-align: center; flex-direction: column; justify-content: center;">
-        <span class="stat-label" style="font-size: 0.78rem;">تلاوة: يعيد</span>
-        <h3 class="stat-value" style="font-size: 1.35rem; color: #c62828;">${tilawaRe}</h3>
+      <span
+        id="student-att-history-toggle-btn"
+        class="btn btn-outline-brown btn-sm"
+        onclick="event.stopPropagation(); toggleStudentAttendanceHistory();"
+      >عرض حضور الأيام السابقة</span>
+    </div>
+    <div
+      id="student-att-history-section"
+      class="card mb-3"
+      style="display: none; padding: 0.6rem;"
+    >
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr><th>التاريخ</th><th>الحالة</th></tr>
+          </thead>
+          <tbody>
+            ${
+              attHistorySorted.length === 0
+                ? '<tr><td colspan="2" class="text-center text-muted p-2">لا يوجد سجل حضور بعد</td></tr>'
+                : attHistorySorted
+                    .map(
+                      (a) => `
+              <tr>
+                <td>${escapeHtml(formatHijriDate(a.date))}</td>
+                <td>${attStatusLabels[a.status || ""] || "—"}</td>
+              </tr>
+            `,
+                    )
+                    .join("")
+            }
+          </tbody>
+        </table>
       </div>
     </div>
 
-    <!-- 3. الصف الثالث: صندوق الإشعارات والرسائل -->
+    <!-- 3. الصف الثالث: صندوق الإشعارات والرسائل والملاحظات -->
     <div class="card mb-3" style="border-right: 4px solid #6b21a8;">
       <div class="card-header flex-between">
         <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin: 0;">
-          📬 إشعارات وتنبيهات الإدارة والمعلمة
+          إشعارات وتنبيهات الإدارة والمعلمة
         </h3>
-        <span class="badge badge-active">${studentNotifs.length} رسائل</span>
+        <span class="badge badge-active">${todayNotifs.length} اليوم</span>
       </div>
       <div class="card-body p-2" id="student-inbox-notifications">
         ${
-          studentNotifs.length === 0
-            ? '<p class="text-muted p-2" style="font-size:0.88rem;">لا توجد إشعارات أو رسائل جديدة حالياً</p>'
-            : studentNotifs
-                .map(
-                  (n) => `
-              <div class="mb-2 p-2" style="background:#faf5ff; border: 1px solid var(--border-color); border-radius: 6px;">
-                <div class="flex-between">
-                  <strong style="color:var(--primary-brown); font-size:0.92rem;">${n.title || "تنبيه"}</strong>
-                  <small class="text-muted">${n.date || ""}</small>
-                </div>
-                <p style="margin: 4px 0 0 0; font-size: 0.88rem; color: #333;">${n.body || ""}</p>
-                <div style="font-size:0.75rem; color:#777; margin-top:3px;">المرسل: ${n.sender || "إدارة الدار"}</div>
-              </div>
-            `,
-                )
-                .join("")
+          todayNotifs.length === 0
+            ? '<p class="text-muted p-2" style="font-size:0.88rem;">لا توجد إشعارات جديدة اليوم</p>'
+            : todayNotifs.map(studentNotifCardHtml).join("")
+        }
+        ${
+          olderNotifs.length > 0
+            ? `
+          <button
+            id="student-old-notifs-toggle-btn"
+            type="button"
+            class="btn btn-outline-brown btn-sm"
+            style="width: 100%; margin-top: 0.4rem;"
+            onclick="toggleOldStudentNotifs()"
+          >إظهار الإشعارات القديمة</button>
+          <div id="student-old-notifs-section" style="display: none; margin-top: 0.5rem;">
+            ${olderNotifs.map(studentNotifCardHtml).join("")}
+          </div>
+        `
+            : ""
         }
       </div>
     </div>
 
     <!-- 4. الصف الرابع: خطة ومقرر درس اليوم التالي -->
-    <div class="card mb-3" style="background: #faf5ff; border: 1.5px solid var(--accent-gold); border-radius: 10px;">
-      <div class="card-header flex-between" style="border-bottom: 1px dashed #eedffc;">
-        <h3 style="font-size: 1.1rem; font-weight: 800; color: var(--primary-brown); margin: 0;">
-          📌 خطة ومقرر درس اليوم التالي (المطلوب تحضيره)
+    <div class="card mb-3" style="background: #faf5ee; border: 1.5px solid var(--accent-gold); border-radius: 10px;">
+      <div class="card-header flex-between" style="border-bottom: 1px dashed #d7ccc8;">
+        <h3 style="font-size: 1.1rem; font-weight: 800; color: var(--accent-gold-dark); margin: 0;">
+          خطة ومقرر درس اليوم التالي (المطلوب تحضيره)
         </h3>
-        <span class="badge" style="background: var(--primary-brown); color: #fff;">واجب الغد</span>
+        <span class="badge" style="background: var(--accent-gold-dark); color: #fff;">واجب الغد</span>
       </div>
       <div class="card-body p-2">
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.8rem;">
-          <div style="background: #ffffff; padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.88rem;">📖 حفظ الغد:</strong>
+          <div style="background: var(--bg-card); padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
+            <strong style="color: var(--accent-gold-dark); font-size: 0.88rem;">حفظ الغد:</strong>
             <p style="margin-top: 4px; font-weight: 800; font-size: 1rem; color: #222;">${tomorrowHifz}</p>
           </div>
-          <div style="background: #ffffff; padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.88rem;">🔄 مراجعة الغد:</strong>
+          <div style="background: var(--bg-card); padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
+            <strong style="color: var(--accent-gold-dark); font-size: 0.88rem;">مراجعة الغد:</strong>
             <p style="margin-top: 4px; font-weight: 800; font-size: 1rem; color: #222;">${tomorrowMurajaa}</p>
           </div>
-          <div style="background: #ffffff; padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.88rem;">🎧 تلاوة الغد:</strong>
+          <div style="background: var(--bg-card); padding: 0.85rem; border-radius: 6px; border: 1px solid var(--border-color);">
+            <strong style="color: var(--accent-gold-dark); font-size: 0.88rem;">تلاوة الغد:</strong>
             <p style="margin-top: 4px; font-weight: 800; font-size: 1rem; color: #222;">${tomorrowTilawa}</p>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- بطاقة قناة اليوتيوب للمَجْمَع وللشيخ أحمد بن عبدالله آل مهدي -->
+    <!-- بطاقة قناة اليوتيوب للدار وللشيخ أحمد بن عبدالله آل مهدي -->
     <div class="card mb-3" style="background: #fff5f5; border: 1.5px solid #e53935; border-radius: 10px; padding: 1rem 1.25rem;">
       <div class="flex-between" style="flex-wrap: wrap; gap: 0.8rem;">
         <div style="display: flex; align-items: center; gap: 0.8rem;">
-          <span style="font-size: 1.8rem;">🎥</span>
+          <span style="font-size: 1.8rem;"></span>
           <div>
             <h4 style="color: #c62828; font-weight: 800; font-size: 1rem; margin: 0 0 3px 0;">
               قناة اليوتيوب الخاصة بالشيخ احمد بن عبدالله ال مهدي للاستماع للدرس والتلاوة
@@ -1783,30 +2280,70 @@ function renderStudentData() {
     <!-- 5. الصف الخامس: مقرر درس اليوم والتسميع والتحضير -->
     <div class="card mb-3">
       <div class="card-header flex-between">
-        <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin: 0;">📖 مقرر اليوم والتسميع</h3>
-        <div class="flex-align-gap">
-          <span style="font-size: 0.85rem; font-weight: 700;">حالة الحضور:</span>
-          ${attStatusBadge}
-        </div>
+        <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--primary-brown); margin: 0;">مقرر اليوم والتسميع</h3>
       </div>
       <div class="card-body p-2">
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.8rem;">
           <div style="background: #fbf8ff; padding: 0.75rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.85rem;">📖 الدرس الجديد:</strong>
-            <p style="margin-top: 4px; font-weight: 700;">${carriedHifzSurah || "لم يسجل بعد"}</p>
-            ${todayRecord.hifzRating ? `<span class="badge badge-active mt-1">${todayRecord.hifzRating}</span>` : ""}
+            <strong style="color: var(--primary-brown); font-size: 0.85rem;">الدرس الجديد:</strong>
+            <p style="margin-top: 4px; font-weight: 700;">${todayLessonHtml("hifz", carriedHifzSurah)}</p>
+            ${todayRecord.hifzRating ? `<span class="badge badge-active mt-1">${escapeHtml(todayRecord.hifzRating)}</span>` : ""}
           </div>
           <div style="background: #fbf8ff; padding: 0.75rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.85rem;">🔄 المراجعة:</strong>
-            <p style="margin-top: 4px; font-weight: 700;">${carriedMurajaaSurah || "لم يسجل بعد"}</p>
-            ${todayRecord.murajaaRating ? `<span class="badge badge-active mt-1">${todayRecord.murajaaRating}</span>` : ""}
+            <strong style="color: var(--primary-brown); font-size: 0.85rem;">المراجعة:</strong>
+            <p style="margin-top: 4px; font-weight: 700;">${todayLessonHtml("murajaa", carriedMurajaaSurah)}</p>
+            ${todayRecord.murajaaRating ? `<span class="badge badge-active mt-1">${escapeHtml(todayRecord.murajaaRating)}</span>` : ""}
           </div>
           <div style="background: #fbf8ff; padding: 0.75rem; border-radius: 6px; border: 1px solid var(--border-color);">
-            <strong style="color: var(--primary-brown); font-size: 0.85rem;">🎧 التلاوة:</strong>
-            <p style="margin-top: 4px; font-weight: 700;">${carriedTilawaSurah || "لم يسجل بعد"}</p>
-            ${todayRecord.tilawaRating ? `<span class="badge badge-active mt-1">${todayRecord.tilawaRating}</span>` : ""}
+            <strong style="color: var(--primary-brown); font-size: 0.85rem;">التلاوة:</strong>
+            <p style="margin-top: 4px; font-weight: 700;">${todayLessonHtml("tilawa", carriedTilawaSurah)}</p>
+            ${todayRecord.tilawaRating ? `<span class="badge badge-active mt-1">${escapeHtml(todayRecord.tilawaRating)}</span>` : ""}
           </div>
         </div>
+        ${
+          tasmeeaHistorySorted.length > 0
+            ? `
+          <button
+            id="student-tasmeea-history-toggle-btn"
+            type="button"
+            class="btn btn-outline-brown btn-sm"
+            style="width: 100%; margin-top: 0.6rem;"
+            onclick="toggleStudentTasmeeaHistory()"
+          >إظهار سجل الأيام السابقة</button>
+          <div id="student-tasmeea-history-section" style="display: none; margin-top: 0.5rem;">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>التاريخ</th>
+                    <th>الدرس الجديد</th><th>التقدير</th>
+                    <th>المراجعة</th><th>التقدير</th>
+                    <th>التلاوة</th><th>التقدير</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${tasmeeaHistorySorted
+                    .map(
+                      (t) => `
+                  <tr>
+                    <td>${escapeHtml(formatHijriDate(t.date))}</td>
+                    <td>${tasmeeaSectionDisplay(t, "hifz", "—")}</td>
+                    <td>${escapeHtml(t.hifzRating) || "—"}</td>
+                    <td>${tasmeeaSectionDisplay(t, "murajaa", "—")}</td>
+                    <td>${escapeHtml(t.murajaaRating) || "—"}</td>
+                    <td>${tasmeeaSectionDisplay(t, "tilawa", "—")}</td>
+                    <td>${escapeHtml(t.tilawaRating) || "—"}</td>
+                  </tr>
+                `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `
+            : ""
+        }
       </div>
     </div>
 
@@ -1841,8 +2378,8 @@ function updateCircleDropdowns() {
     "filter-student-circle",
     "attendance-circle-select",
     "tasmeea-circle-select",
+    "kashf-circle-select",
     "report-circle-select",
-    "test-circle-select",
     "edit-comp-circle",
     "bulk-target-circle",
     "filter-teacher-notes-circle",
@@ -1853,7 +2390,7 @@ function updateCircleDropdowns() {
     if (!select) return;
 
     const currentVal = select.value;
-    let defaultText = "— اختر الحلقة —";
+    let defaultText = "— اختاري الحلقة —";
     if (
       id === "filter-student-circle" ||
       id === "report-circle-select" ||
@@ -1877,7 +2414,7 @@ function updateCircleDropdowns() {
       user &&
       user.role === window.ROLES.TEACHER &&
       circlesList.length > 0 &&
-      id === "tasmeea-circle-select"
+      (id === "tasmeea-circle-select" || id === "kashf-circle-select")
     ) {
       select.value = circlesList[0].id;
     }
@@ -1907,9 +2444,26 @@ function refreshAllViews() {
 
 function refreshActiveView(viewId) {
   try {
-    if (typeof window.refreshOnDemandCollections === "function") {
-      window.refreshOnDemandCollections(viewId);
+    if (
+      window.previewAppThemeValue &&
+      viewId !== "view-settings" &&
+      typeof applyAppTheme === "function"
+    ) {
+      window.previewAppThemeValue = null;
+      applyAppTheme(window.savedAppTheme || window.DEFAULT_APP_THEME || "islamic", false);
     }
+    if (viewId === "view-settings" && typeof renderThemePicker === "function")
+      renderThemePicker();
+    if (
+      viewId === "view-remote-tasmeea" &&
+      typeof renderRemoteTasmeea === "function"
+    )
+      renderRemoteTasmeea();
+    if (viewId === "view-settings" && typeof renderBackupStatus === "function")
+      renderBackupStatus();
+    if (typeof window.refreshOnDemandCollections === "function")
+      window.refreshOnDemandCollections(viewId);
+
     updateCircleDropdowns();
     applyAppIdentity();
     syncHeaderDateTime();
@@ -1926,13 +2480,36 @@ function refreshActiveView(viewId) {
     if (
       viewId === "view-attendance" &&
       typeof renderAttendanceTable === "function"
-    )
+    ) {
       renderAttendanceTable();
+      // إعادة مزامنة عند فتح شاشة التحضير مباشرة (بدل الاكتفاء بمزامنة بداية
+      // التشغيل فقط) حتى تصل تعديلات المديرة (حذف طالب، تغيير حالة إلى متأخرة/
+      // مستأذنة...) لجهاز المعلمة بدون إعادة تحميل الصفحة كاملة - يخضع لنفس الحد
+      // الأدنى بين كل مزامنتين (دقيقتان) المطبَّق أصلاً داخل الدالة نفسها
+      // (لا حاجة لها إذا كان التحديث اللحظي يعمل: التعديلات تصل وحدها)
+      if (
+        typeof syncAndPurgeDataFromCloud === "function" &&
+        !(typeof isUserLiveSyncActive === "function" && isUserLiveSyncActive())
+      )
+        syncAndPurgeDataFromCloud();
+    }
     if (
       viewId === "view-tasmeea" &&
       typeof renderTasmeeaStudents === "function"
-    )
+    ) {
       renderTasmeeaStudents();
+      // (لا حاجة لها إذا كان التحديث اللحظي يعمل: التعديلات تصل وحدها)
+      if (
+        typeof syncAndPurgeDataFromCloud === "function" &&
+        !(typeof isUserLiveSyncActive === "function" && isUserLiveSyncActive())
+      )
+        syncAndPurgeDataFromCloud();
+    }
+    if (
+      viewId === "view-tasmeea-kashf" &&
+      typeof renderTasmeeaKashfStudents === "function"
+    )
+      renderTasmeeaKashfStudents();
     if (
       viewId === "view-teacher-notes" &&
       typeof renderTeacherNotesTable === "function"
@@ -1956,6 +2533,7 @@ function refreshActiveView(viewId) {
   }
 }
 
+// دالة لوحة النظام المتوافقة كلياً مع محدد التاريخ والغياب التلقائي لأيام الأسبوع
 function renderDashboardView() {
   const user = window.currentUser;
   if (!user) return;
@@ -1999,14 +2577,14 @@ function renderDashboardView() {
 
     if (checkinBadge) {
       if (selfAttRecord && selfAttRecord.status === "present") {
-        checkinBadge.innerHTML = `<span class="badge badge-active">🟢 حاضرة اليوم (${selfAttRecord.time || "تم التحضير"})</span>`;
+        checkinBadge.innerHTML = `<span class="badge badge-active">🟢 حاضرة (${selfAttRecord.time || "تم التحضير"})</span>`;
         if (checkinBtn) {
-          checkinBtn.textContent = "✅ تم تسجيل حضوركِ اليوم بنجاح";
+          checkinBtn.textContent = "✅ تم تسجيل الحضور بنجاح";
           checkinBtn.classList.remove("btn-success");
           checkinBtn.classList.add("btn-outline-brown");
         }
       } else {
-        checkinBadge.innerHTML = `<span class="badge" style="background:#fff8e1; color:#b78103;">⏳ بانتظار تأكيد حضوركِ اليوم بالدار</span>`;
+        checkinBadge.innerHTML = `<span class="badge" style="background:#fff8e1; color:#b78103;">لم يُسجل الحضور لهذا اليوم</span>`;
         if (checkinBtn) {
           checkinBtn.textContent = "✅ تسجيل حضوري اليوم بالدار";
           checkinBtn.classList.remove("btn-outline-brown");
@@ -2037,7 +2615,7 @@ function renderDashboardView() {
     const teacherCircleIds = teacherCircles.map((c) => c.id);
 
     const teacherStudents = (window.appStore?.students || []).filter(
-      (s) => teacherCircleIds.includes(s.circleId) && s.status === "active",
+      (s) => studentInAnyCircle(s, teacherCircleIds) && s.status === "active",
     );
 
     const todayAtt = (window.appStore?.attendance || []).filter(
@@ -2047,7 +2625,7 @@ function renderDashboardView() {
       (a) => a.status === "present" || a.status === "late",
     ).length;
 
-    // احتساب الغياب: تلقائي في أيام الأسبوع الرسمية (نفس منطق التحضير التلقائي)
+    // احتساب الغياب: تلقائي في أيام الأسبوع الرسمية
     let absentCount = todayAtt.filter((a) => a.status === "absent").length;
     if (isWorkday) {
       absentCount = Math.max(0, teacherStudents.length - presentCount);
@@ -2066,11 +2644,11 @@ function renderDashboardView() {
       el2.textContent = teacherStudents.length;
     }
     if (el3) {
-      document.getElementById("lbl-stat-3").textContent = "غياب اليوم";
+      document.getElementById("lbl-stat-3").textContent = "الغياب";
       el3.textContent = absentCount;
     }
     if (el4) {
-      document.getElementById("lbl-stat-4").textContent = "حاضرات اليوم";
+      document.getElementById("lbl-stat-4").textContent = "الحاضرات";
       el4.textContent = presentCount;
     }
   } else {
@@ -2098,7 +2676,10 @@ function renderDashboardView() {
     const recitedStudentIds = new Set(
       todayTasmeea
         .filter(
-          (t) => t.hifzSurah || t.murajaaSurah || t.tilawaSurah || t.rating,
+          (t) =>
+            typeof isTasmeeaRecordRecited === "function"
+              ? isTasmeeaRecordRecited(t)
+              : t.hifzSurah || t.murajaaSurah || t.tilawaSurah || t.rating,
         )
         .map((t) => t.studentId),
     );
@@ -2128,7 +2709,7 @@ function renderDashboardView() {
       el3.textContent = circlesCount;
     }
     if (el4) {
-      document.getElementById("lbl-stat-4").textContent = "حاضرات اليوم";
+      document.getElementById("lbl-stat-4").textContent = "حاضرات";
       el4.textContent = presentCount;
     }
     if (elRecited) elRecited.textContent = recitedCount;
@@ -2144,7 +2725,7 @@ function renderDashboardView() {
   }
 }
 
-// نافذة تفاصيل من سمّعن ومن لم يُسمّعن، مع قراءة التاريخ المختار من لوحة التحكم
+// نافذة تفاصيل من سمّعت ومن لم تسمّع مع قراءة التاريخ المختار
 window.currentTasmeeaModalType = "recited";
 window.openTasmeeaDetailsModal = function (type) {
   window.currentTasmeeaModalType = type;
@@ -2162,8 +2743,7 @@ window.openTasmeeaDetailsModal = function (type) {
     (s) => s.status === "active",
   );
 
-  // المعلمة ترى فقط طالبات حلقاتها (إصلاح أمني: كانت القائمة تعرض كل الطالبات
-  // النشطات بغض النظر عن الحلقات المسندة فعلياً للمعلمة المسجّلة دخولها)
+  // المعلمة يرى فقط طالبات حلقاته
   const user = window.currentUser;
   if (user && user.role === window.ROLES.TEACHER) {
     const teacherObj = (window.appStore?.teachers || []).find(
@@ -2182,12 +2762,15 @@ window.openTasmeeaDetailsModal = function (type) {
       )
       .map((c) => c.id);
     activeStudents = activeStudents.filter((s) =>
-      teacherCircleIds.includes(s.circleId),
+      studentInAnyCircle(s, teacherCircleIds),
     );
   }
 
   const todayTasmeea = (window.appStore?.tasmeea || []).filter(
-    (t) => t.date === todayStr,
+    (t) =>
+      t.date === todayStr &&
+      (typeof isTasmeeaRecordRecited !== "function" ||
+        isTasmeeaRecordRecited(t)),
   );
 
   const tasmeeaMap = new Map();
@@ -2196,11 +2779,11 @@ window.openTasmeeaDetailsModal = function (type) {
   let list = [];
   if (type === "recited") {
     if (titleEl)
-      titleEl.textContent = `📖 قائمة الطالبات اللاتي سمّعن ليوم (${todayStr})`;
+      titleEl.textContent = `📖 قائمة الطالبات اللاتي سمّعن ليوم (${formatHijriDate(todayStr)})`;
     list = activeStudents.filter((s) => tasmeeaMap.has(s.id));
   } else {
     if (titleEl)
-      titleEl.textContent = `⏳ قائمة الطالبات اللاتي لم يُسمّعن ليوم (${todayStr})`;
+      titleEl.textContent = `⏳ قائمة الطالبات اللاتي لم يُسمّعن ليوم (${formatHijriDate(todayStr)})`;
     list = activeStudents.filter((s) => !tasmeeaMap.has(s.id));
   }
 
@@ -2212,7 +2795,7 @@ window.openTasmeeaDetailsModal = function (type) {
       const circle = (window.appStore?.circles || []).find(
         (c) => c.id === s.circleId,
       );
-      const circleName = circle ? circle.name : "غير مسجلة";
+      const circleName = circle ? circle.name : "غير مسجل";
       const tasm = tasmeeaMap.get(s.id) || {};
       const statusBadge =
         type === "recited"
@@ -2223,13 +2806,13 @@ window.openTasmeeaDetailsModal = function (type) {
         <tr>
           <td style="text-align: center;">${idx + 1}</td>
           <td style="font-weight: 700;">${escapeHtml(s.name)}</td>
-          <td><span style="font-weight: 600; color: var(--text-dark);">${circleName}</span></td>
+          <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleName)}</span></td>
           <td>${statusBadge}</td>
-          <td>${tasm.hifzSurah || "—"}</td>
-          <td>${tasm.murajaaSurah || "—"}</td>
-          <td>${tasm.tilawaSurah || "—"}</td>
-          <td><span class="badge badge-active">${tasm.rating || tasm.hifzRating || "—"}</span></td>
-          <td>${tasm.studentNotes || tasm.adminNotes || "—"}</td>
+          <td>${tasmeeaSectionDisplay(tasm, "hifz", "—")}</td>
+          <td>${tasmeeaSectionDisplay(tasm, "murajaa", "—")}</td>
+          <td>${tasmeeaSectionDisplay(tasm, "tilawa", "—")}</td>
+          <td><span class="badge badge-active">${escapeHtml(tasm.rating || tasm.hifzRating) || "—"}</span></td>
+          <td>${escapeHtml(tasm.studentNotes || tasm.adminNotes) || "—"}</td>
         </tr>
       `;
     });
@@ -2271,8 +2854,8 @@ window.exportTasmeeaDetailsExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "تسميع_الطالبات" });
   const fileName =
     window.currentTasmeeaModalType === "recited"
-      ? "الطالبات_اللاتي_سمعن"
-      : "الطالبات_اللاتي_لم_يسمعن";
+      ? "الطالبات_اللاتي_سمعوا"
+      : "الطالبات_اللاتي_لم_يسمعوا";
   XLSX.writeFile(wb, `${fileName}_${dateStr}.xlsx`);
 };
 
@@ -2283,18 +2866,12 @@ window.exportTasmeeaDetailsPDF = function () {
     dashDateSelect?.value || new Date().toISOString().split("T")[0];
   const fileName =
     window.currentTasmeeaModalType === "recited"
-      ? "الطالبات_اللاتي_سمعن"
-      : "الطالبات_اللاتي_لم_يسمعن";
+      ? "الطالبات_اللاتي_سمعوا"
+      : "الطالبات_اللاتي_لم_يسمعوا";
 
   if (typeof directDownloadPDF === "function") {
     directDownloadPDF(
       "tasmeea-details-table",
-      `${fileName}_${dateStr}`,
-      "تفاصيل تسميع الطالبات",
-    );
-  } else if (typeof exportElementToPDF === "function") {
-    exportElementToPDF(
-      "modal-tasmeea-status-details",
       `${fileName}_${dateStr}`,
       "تفاصيل تسميع الطالبات",
     );
@@ -2305,40 +2882,8 @@ window.exportTasmeeaDetailsPDF = function () {
 
 // فتح نافذة الطباعة التفاعلية
 window.printTasmeeaDetails = function () {
-  if (typeof printTableElement === "function") {
-    printTableElement("tasmeea-details-table", "تفاصيل تسميع الطالبات");
-  } else {
-    window.exportTasmeeaDetailsPDF();
-  }
+  printTableElement("tasmeea-details-table", "تفاصيل تسميع الطالبات");
 };
-
-function renderNotificationsView() {
-  const notifContainer = document.getElementById(
-    "unified-notifications-container",
-  );
-  if (!notifContainer) return;
-
-  const allNotifs = window.appStore?.notifications || [];
-  if (allNotifs.length === 0) {
-    notifContainer.innerHTML = `<div class="empty-state-card p-3"><p class="text-muted">لا توجد إشعارات جديدة حالياً</p></div>`;
-    return;
-  }
-
-  notifContainer.innerHTML = allNotifs
-    .map(
-      (n) => `
-      <div class="notification-item-card mb-2 p-3" style="background: #faf5ff; border: 1px solid var(--border-color); border-radius: 8px;">
-        <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 4px;">${escapeHtml(n.title)}</h4>
-        <p class="text-muted" style="font-size: 0.9rem; margin-bottom: 6px;">${escapeHtml(n.body)}</p>
-        <div class="flex-between" style="font-size: 0.75rem; color: #888;">
-          <span>من: ${n.sender || "إدارة الدار"}</span>
-          <span>${n.date || ""}</span>
-        </div>
-      </div>
-    `,
-    )
-    .join("");
-}
 
 window.handleUserProfileSave = function (e) {
   if (e && e.preventDefault) e.preventDefault();
@@ -2382,6 +2927,7 @@ window.handleUserProfileSave = function (e) {
     userRec.name = newName;
     userRec.phone = newPhone;
     if (newPass) userRec.pass = newPass;
+    delete userRec._localSeed;
     if (typeof saveToCloud === "function") {
       saveToCloud("users", userRec.id, userRec);
     }
@@ -2408,17 +2954,66 @@ window.handleUserProfileSave = function (e) {
 
   const nameEl = document.getElementById("current-user-name");
   const welcomeEl = document.getElementById("welcome-message");
+  const avatarEl = document.getElementById("current-user-avatar");
   if (nameEl) nameEl.textContent = newName;
   if (welcomeEl) welcomeEl.textContent = `مرحباً ${newName}`;
   if (typeof updateSidebarUserAvatar === "function")
-    updateSidebarUserAvatar(user, newName ? newName.charAt(0) : "م");
+    updateSidebarUserAvatar(user);
 
+  if (newPass) offerBrowserToSavePassword(user, newPass);
   alert("✅ تم حفظ وتحديث البيانات الشخصية للمديرة بنجاح!");
+};
+
+// رسالة "جاري تحميل البيانات" فوق الشاشة للمديرة والمعلمة وشاشة العرض، حين لا توجد على الجهاز
+// نسخة محفوظة ويجري تحميلها من الخادم (بدل ظهور أصفار توحي بأن البيانات حُذفت)
+window.updateDataLoadingOverlay = function () {
+  const role = window.currentUser && window.currentUser.role;
+  const staff =
+    role === window.ROLES.ADMIN ||
+    role === window.ROLES.TEACHER ||
+    role === window.ROLES.SCREEN;
+  let el = document.getElementById("data-loading-overlay");
+  if (!staff || !window.__initialFullLoad) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "data-loading-overlay";
+    el.style.cssText =
+      "position:fixed; inset:0; z-index:9000; background:rgba(255,255,255,0.96); display:flex; align-items:center; justify-content:center; padding:1rem;";
+    document.body.appendChild(el);
+  }
+  el.innerHTML = window.__initialFullLoadFailed
+    ? `<div style="text-align:center; max-width:360px;">
+         <div style="font-size:2.2rem;"></div>
+         <h3 style="color:#c62828; font-weight:800; margin:0.5rem 0;">تعذّر تحميل البيانات الآن</h3>
+         <p style="color:#555; margin:0 0 1rem;">البيانات محفوظة في الخادم ولم يُحذف منها شيء. تأكدي من الإنترنت ثم أعيدي المحاولة.</p>
+         <button type="button" class="btn btn-primary" onclick="window.__initialFullLoadFailed=false; updateDataLoadingOverlay(); syncAndPurgeDataFromCloud({ forceFull: true });">إعادة المحاولة</button>
+       </div>`
+    : `<div style="text-align:center; max-width:360px;">
+         <div style="font-size:2.2rem;"></div>
+         <h3 style="color:var(--primary-brown, #6b21a8); font-weight:800; margin:0.5rem 0;">جاري تحميل البيانات...</h3>
+         <p style="color:#555; margin:0;">قد يستغرق ذلك دقيقة في أول مرة على هذا الجهاز. البيانات محفوظة ولم يُحذف منها شيء.</p>
+       </div>`;
 };
 
 window.handleLogout = function () {
   window.currentUser = null;
+  // إيقاف استماع شاشة العرض ومؤقتاتها حتى لا تستمر القراءات بعد الخروج
+  if (typeof stopScreenLiveSync === "function") stopScreenLiveSync();
+  if (typeof stopLiveUpdatesForUser === "function") stopLiveUpdatesForUser();
+  document.getElementById("data-loading-overlay")?.remove();
+  document.getElementById("pending-writes-indicator")?.remove();
+  ["screenFlipTimer", "screenDataRefreshTimer", "screenDayChangeTimer"].forEach(
+    (t) => {
+      if (window[t]) clearInterval(window[t]);
+      window[t] = null;
+    },
+  );
   if (window.autoLogoutTimer) clearTimeout(window.autoLogoutTimer);
+  if (typeof window.clearWomenPayrollView === "function")
+    window.clearWomenPayrollView();
   localStorage.removeItem(SESSION_USER_KEY);
   localStorage.removeItem(SESSION_TIME_KEY);
   showMainLoginView();
@@ -2433,3 +3028,150 @@ window.closeModal = function (modalId) {
   const modal = document.getElementById(modalId);
   if (modal) modal.classList.remove("active");
 };
+
+// ==========================================================================
+// خانات اختيار التاريخ بالهجري: كل <input type="date"> في البرنامج تُعرض كثلاث قوائم (اليوم،
+// الشهر، السنة الهجرية). الخانة الأصلية تبقى في الصفحة مخفية وتحمل التاريخ الميلادي نفسه
+// (YYYY-MM-DD) كما كانت تماماً، فكل الحفظ والبحث والفلاتر تعمل بلا أي تغيير. تُطبَّق تلقائياً
+// على الخانات التي تُضاف لاحقاً أيضاً. إن لم يدعم المتصفح التقويم الهجري تبقى الخانة كما هي.
+// ==========================================================================
+(function initHijriDatePickers() {
+  if (!window.HIJRI_SUPPORTED || typeof hijriPartsFromGregorianStr !== "function")
+    return;
+  const nativeValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  );
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  function currentHijriYear() {
+    const p = hijriPartsFromGregorianStr(localGregorianStr(new Date()));
+    return p ? p.y : 1448;
+  }
+
+  function enhance(input) {
+    if (!input || input.dataset.hijriPicker || input.type !== "date") return;
+    input.dataset.hijriPicker = "1";
+
+    const wrap = document.createElement("span");
+    wrap.className = "hijri-date-picker";
+    const mk = (cls, label) => {
+      const sel = document.createElement("select");
+      sel.className = `form-control hijri-${cls}`;
+      sel.setAttribute("aria-label", label);
+      sel.title = label;
+      return sel;
+    };
+    const daySel = mk("day", "اليوم (هجري)");
+    const monthSel = mk("month", "الشهر (هجري)");
+    const yearSel = mk("year", "السنة (هجري)");
+    wrap.append(daySel, monthSel, yearSel);
+    if (input.title) wrap.title = input.title;
+
+    // الإلزام ينتقل للقوائم الظاهرة (الخانة المخفية الإلزامية تمنع الإرسال بلا رسالة)
+    if (input.required) {
+      input.required = false;
+      input.dataset.hijriRequired = "1";
+      [daySel, monthSel, yearSel].forEach((s) => (s.required = true));
+    }
+    input.classList.add("hijri-native-hidden");
+    input.insertAdjacentElement("afterend", wrap);
+
+    const buildDayOptions = (len, selected) => {
+      let html = '<option value="">اليوم</option>';
+      for (let d = 1; d <= len; d++) html += `<option value="${d}">${pad2(d)}</option>`;
+      daySel.innerHTML = html;
+      daySel.value = selected && selected <= len ? String(selected) : "";
+    };
+
+    const render = () => {
+      const g = nativeValue.get.call(input);
+      const p = g ? hijriPartsFromGregorianStr(g) : null;
+      const cy = currentHijriYear();
+      const years = new Set();
+      for (let y = cy - 3; y <= cy + 1; y++) years.add(y);
+      if (p) years.add(p.y);
+      let yHtml = '<option value="">السنة</option>';
+      Array.from(years)
+        .sort((a, b) => a - b)
+        .forEach((y) => {
+          yHtml += `<option value="${y}">${y}</option>`;
+        });
+      yearSel.innerHTML = yHtml;
+      let mHtml = '<option value="">الشهر</option>';
+      for (let m = 1; m <= 12; m++)
+        mHtml += `<option value="${m}">${pad2(m)} - ${window.HIJRI_MONTH_NAMES[m - 1]}</option>`;
+      monthSel.innerHTML = mHtml;
+      yearSel.value = p ? String(p.y) : "";
+      monthSel.value = p ? String(p.m) : "";
+      buildDayOptions(p ? hijriMonthLength(p.y, p.m) : 30, p ? p.d : null);
+    };
+
+    const commit = (ev) => {
+      // إفراغ أي قائمة = إفراغ التاريخ كله (للخانات الاختيارية مثل "من تاريخ")
+      if (ev && ev.target && ev.target.value === "") {
+        daySel.value = "";
+        monthSel.value = "";
+        yearSel.value = "";
+        if (nativeValue.get.call(input) !== "") {
+          nativeValue.set.call(input, "");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return;
+      }
+      const y = parseInt(yearSel.value, 10);
+      const m = parseInt(monthSel.value, 10);
+      let d = parseInt(daySel.value, 10);
+      if (y && m) {
+        const len = hijriMonthLength(y, m);
+        if (d > len) d = len;
+        buildDayOptions(len, d);
+      }
+      if (!y || !m || !d) return; // لم يكتمل الاختيار بعد
+      const g = hijriToGregorianStr(y, m, d);
+      if (!g) return;
+      if (g !== nativeValue.get.call(input)) {
+        nativeValue.set.call(input, g);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    };
+    [daySel, monthSel, yearSel].forEach((s) =>
+      s.addEventListener("change", commit),
+    );
+
+    // أي ضبط برمجي للتاريخ (مثل وضع تاريخ اليوم تلقائياً) يُحدّث القوائم الهجرية فوراً
+    Object.defineProperty(input, "value", {
+      configurable: true,
+      get() {
+        return nativeValue.get.call(this);
+      },
+      set(v) {
+        nativeValue.set.call(this, v);
+        render();
+      },
+    });
+    if (input.form) {
+      input.form.addEventListener("reset", () => setTimeout(render, 0));
+    }
+
+    render();
+  }
+
+  function scan(root) {
+    if (!root || !root.querySelectorAll) return;
+    if (root.matches && root.matches('input[type="date"]')) enhance(root);
+    root.querySelectorAll('input[type="date"]').forEach(enhance);
+  }
+
+  const start = () => {
+    scan(document);
+    new MutationObserver((mutations) => {
+      mutations.forEach((mu) => mu.addedNodes.forEach((n) => scan(n)));
+    }).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading")
+    document.addEventListener("DOMContentLoaded", start);
+  else start();
+})();

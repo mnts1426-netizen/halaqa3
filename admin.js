@@ -1,7 +1,7 @@
 /**
  * ==========================================================================
- * admin.js - المحرك الإداري الشامل، شروط التميز الصارمة، وإرسال الإشعارات
- * دار المُهتدية النسائية — جامع الهدى
+ * admin.js - المحرك الإداري الشامل، عرض آخر 50 عملية للمعلمين، والفلترة بالأيام
+ * دار المُهتدية النسائية
  * ==========================================================================
  */
 
@@ -18,16 +18,21 @@ window.appStore = window.appStore || {
   screenOrder: [],
   notifications: [],
   teacherLogs: [],
+  payroll: [],
+  financeRevenues: [],
+  financeExpenses: [],
   settings: null,
 };
 
-// متغيرات الخريطة التفاعلية العصرية
 window.mapPickerInstance = null;
 window.mapPickerMarker = null;
 window.mapPickerCircle = null;
 
+window.screenFlipTimer = null;
+window.screenDataRefreshTimer = null;
+window.screenCurrentSlide = "tamayuz";
+
 document.addEventListener("DOMContentLoaded", () => {
-  // ربط نماذج الإضافة الأساسية
   const formAddStudent = document.getElementById("form-add-student");
   if (formAddStudent) {
     formAddStudent.onsubmit = function (e) {
@@ -60,7 +65,6 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  // أحداث البحث والتصفية
   const searchStudents = document.getElementById("search-students");
   if (searchStudents) searchStudents.oninput = renderStudentsTable;
 
@@ -128,7 +132,6 @@ document.addEventListener("DOMContentLoaded", () => {
   renderTeacherLogsTable();
 });
 
-// أيام الدوام الرسمية للدار (الأحد إلى الأربعاء)
 window.isOfficialWorkday = function (dateStr) {
   if (!dateStr) return false;
   const d = new Date(dateStr + "T00:00:00");
@@ -136,8 +139,7 @@ window.isOfficialWorkday = function (dateStr) {
   return day >= 0 && day <= 3;
 };
 
-// التأكد من توفر بطاقة سجل العمليات وبنائها برمجياً دون الحاجة لتعديل index.html
-// (سجل العمليات خاص بالمديرة فقط - لا يُنشأ إطلاقاً لغيرها)
+// التأكد من توفر بطاقة سجل العمليات وبنائها برمجياً
 function ensureTeacherLogsContainer() {
   if (!window.currentUser || window.currentUser.role !== "admin") return;
   if (document.getElementById("teacher-logs-card")) return;
@@ -153,20 +155,20 @@ function ensureTeacherLogsContainer() {
     <div class="card-header flex-between">
       <div>
         <h3 style="color: var(--primary-brown); font-weight: 800; margin: 0;">
-          📜 سجل متابعة آخر 50 عملية للمعلمات
+          سجل متابعة آخر 50 عملية للمعلمات
         </h3>
         <small class="text-muted">متابعة فورية لدخول المعلمات ورصد المقررات والتحضير مع إمكانية التصفية بالأيام</small>
       </div>
       <div class="flex-align-gap no-print">
-        <button class="btn btn-outline-brown btn-sm" onclick="exportTeacherLogsExcel()">📤 تصدير Excel</button>
-        <button class="btn btn-outline-brown btn-sm" onclick="exportTeacherLogsPDF()">📄 تنزيل PDF</button>
-        <button class="btn btn-outline-brown btn-sm" onclick="printTeacherLogs()">🖨️ طباعة</button>
+        <button class="btn btn-outline-brown btn-sm" onclick="exportTeacherLogsExcel()">تصدير Excel</button>
+        <button class="btn btn-outline-brown btn-sm" onclick="exportTeacherLogsPDF()">تنزيل PDF</button>
+        <button class="btn btn-outline-brown btn-sm" onclick="printTeacherLogs()">طباعة</button>
       </div>
     </div>
     <div class="card-filter-bar no-print flex-between" style="flex-wrap: wrap; gap: 0.8rem;">
       <div style="display: flex; gap: 0.8rem; flex: 1; flex-wrap: wrap;">
         <input type="date" id="filter-teacher-logs-date" class="form-control select-input" onchange="renderTeacherLogsTable()" title="فلترة العمليات بتاريخ محدد" />
-        <input type="text" id="search-teacher-logs" class="form-control search-input" placeholder="🔍 ابحثي باسم المعلمة، نوع العملية، أو اسم الطالبة..." oninput="renderTeacherLogsTable()" />
+        <input type="text" id="search-teacher-logs" class="form-control search-input" placeholder="ابحثي باسم المعلمة، نوع العملية، أو اسم الطالبة..." oninput="renderTeacherLogsTable()" />
       </div>
       <div>
         <button type="button" class="btn btn-outline-brown btn-sm" onclick="document.getElementById('filter-teacher-logs-date').value = ''; renderTeacherLogsTable();">
@@ -196,7 +198,149 @@ function ensureTeacherLogsContainer() {
   dashboardView.appendChild(logsCard);
 }
 
-// عرض وتصفية آخر 50 عملية للمعلمات (خاص بالمديرة فقط)
+// ==========================================================================
+// سجل عمليات المعلمات للمديرة: كان يعرض فقط ما حدث على جهاز المديرة نفسه، لأن عمليات
+// المعلمات المحفوظة في Firestore لم تكن تُجلب أصلاً. الآن تُجلب للمديرة فقط وعند فتح لوحة
+// التحكم فقط: أول مرة آخر 3 أيام، ثم الجديد فقط. تُحفظ في مفتاح مستقل عن بيانات النظام
+// (آخر 7 أيام) حتى لا تزاحمها في ذاكرة المتصفح، والأيام الأقدم تُجلب عند اختيارها فقط.
+// ==========================================================================
+const TEACHER_LOGS_CACHE_KEY = "HALAQA3_TEACHER_LOGS_CACHE_V1";
+const TEACHER_LOGS_INITIAL_DAYS = 3;
+const TEACHER_LOGS_KEEP_DAYS = 7;
+const TEACHER_LOGS_REFRESH_MS = 2 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+let teacherLogsCache = null;
+let teacherLogsFetchInFlight = null;
+const teacherLogsByOlderDate = {};
+
+function loadTeacherLogsCache() {
+  if (teacherLogsCache) return teacherLogsCache;
+  try {
+    const c = JSON.parse(localStorage.getItem(TEACHER_LOGS_CACHE_KEY) || "null");
+    if (c && c.v === 1 && Array.isArray(c.logs)) teacherLogsCache = c;
+  } catch (e) {}
+  if (!teacherLogsCache) {
+    teacherLogsCache = { v: 1, from: 0, cursor: null, lastFetchAt: 0, logs: [] };
+  }
+  return teacherLogsCache;
+}
+
+function saveTeacherLogsCache() {
+  try {
+    localStorage.setItem(TEACHER_LOGS_CACHE_KEY, JSON.stringify(teacherLogsCache));
+  } catch (e) {
+    // لا مساحة كافية: تبقى في الذاكرة فقط، وفي المرة القادمة تُجلب آخر 3 أيام من جديد
+    try {
+      localStorage.removeItem(TEACHER_LOGS_CACHE_KEY);
+    } catch (e2) {}
+  }
+}
+
+function localDateStrFromMs(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// يرجع true إذا وصلت عمليات جديدة
+async function refreshTeacherLogsFromCloud() {
+  if (!window.currentUser || window.currentUser.role !== "admin") return false;
+  if (typeof dbFirestore === "undefined" || !dbFirestore) return false;
+  if (teacherLogsFetchInFlight) return teacherLogsFetchInFlight;
+
+  const cache = loadTeacherLogsCache();
+  const now = Date.now();
+  if (now - (cache.lastFetchAt || 0) < TEACHER_LOGS_REFRESH_MS) return false;
+
+  teacherLogsFetchInFlight = (async () => {
+    try {
+      let docs;
+      // أول مرة، أو لم يُفتح السجل منذ أكثر من 3 أيام: آخر 3 أيام فقط بدل كل ما فات
+      const needWindow =
+        !cache.cursor ||
+        !cache.from ||
+        now - (cache.lastFetchAt || 0) > TEACHER_LOGS_INITIAL_DAYS * DAY_MS;
+      if (needWindow) {
+        const from = now - TEACHER_LOGS_INITIAL_DAYS * DAY_MS;
+        const snap = await dbFirestore
+          .collection("teacherLogs")
+          .where("timestamp", ">=", from)
+          .get();
+        docs = snap.docs;
+        if (!cache.cursor) cache.cursor = newSyncCursor();
+        cache.from = from;
+      } else {
+        docs = await fetchChangedCloudDocs("teacherLogs", cache.cursor, "updatedAt");
+      }
+
+      const byId = new Map(cache.logs.map((l) => [String(l.id), l]));
+      docs.forEach((doc) => {
+        advanceSyncCursor(cache.cursor, doc.data(), "updatedAt");
+        const item = cloudDocToLocalItem(doc);
+        byId.set(String(item.id), item);
+      });
+      const keepFrom = now - TEACHER_LOGS_KEEP_DAYS * DAY_MS;
+      cache.logs = Array.from(byId.values()).filter(
+        (l) => (l.timestamp || 0) >= keepFrom,
+      );
+      cache.from = Math.max(cache.from || 0, keepFrom);
+      cache.lastFetchAt = now;
+      saveTeacherLogsCache();
+      return docs.length > 0;
+    } catch (e) {
+      console.warn("تعذّر جلب سجل عمليات المعلمات:", e);
+      return false;
+    } finally {
+      teacherLogsFetchInFlight = null;
+    }
+  })();
+  return teacherLogsFetchInFlight;
+}
+
+// يوم أقدم من المحفوظ محلياً: يُجلب ذلك اليوم فقط عند اختياره (مرة واحدة لكل يوم في الجلسة)
+async function fetchTeacherLogsForOlderDate(dateStr) {
+  if (teacherLogsByOlderDate[dateStr]) return false;
+  if (typeof dbFirestore === "undefined" || !dbFirestore) return false;
+  teacherLogsByOlderDate[dateStr] = [];
+  try {
+    const snap = await dbFirestore
+      .collection("teacherLogs")
+      .where("date", "==", dateStr)
+      .get();
+    teacherLogsByOlderDate[dateStr] = snap.docs.map(cloudDocToLocalItem);
+    return true;
+  } catch (e) {
+    console.warn("تعذّر جلب عمليات هذا اليوم:", e);
+    delete teacherLogsByOlderDate[dateStr];
+    return false;
+  }
+}
+
+function getAllKnownTeacherLogs() {
+  const byId = new Map();
+  const add = (l) => {
+    if (l && l.id) byId.set(String(l.id), l);
+  };
+  (loadTeacherLogsCache().logs || []).forEach(add);
+  Object.values(teacherLogsByOlderDate).forEach((list) => list.forEach(add));
+  (window.appStore?.teacherLogs || []).forEach(add);
+  return Array.from(byId.values());
+}
+
+// بعد كل عرض للسجل: جلب الجديد (بحد أدنى دقيقتان بين كل جلبين)، وجلب يوم أقدم عند اختياره
+function scheduleTeacherLogsCloudRefresh(filterDate) {
+  refreshTeacherLogsFromCloud().then((changed) => {
+    if (changed) renderTeacherLogsTable();
+  });
+  const cache = loadTeacherLogsCache();
+  if (filterDate && cache.from && filterDate <= localDateStrFromMs(cache.from)) {
+    fetchTeacherLogsForOlderDate(filterDate).then((got) => {
+      if (got) renderTeacherLogsTable();
+    });
+  }
+}
+
+// عرض وتصفية آخر 50 عملية للمعلمات
 window.renderTeacherLogsTable = function () {
   if (!window.currentUser || window.currentUser.role !== "admin") return;
   ensureTeacherLogsContainer();
@@ -211,7 +355,9 @@ window.renderTeacherLogsTable = function () {
   const filterDate =
     document.getElementById("filter-teacher-logs-date")?.value || "";
 
-  let logs = window.appStore?.teacherLogs || [];
+  scheduleTeacherLogsCloudRefresh(filterDate);
+
+  const logs = getAllKnownTeacherLogs();
   logs.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
   let filtered = logs.filter((log) => {
@@ -239,11 +385,11 @@ window.renderTeacherLogsTable = function () {
     html += `
       <tr>
         <td style="text-align: center;">${idx + 1}</td>
-        <td dir="ltr" style="text-align: center; font-size: 0.85rem; font-weight: 700;">${item.date} (${item.time})</td>
-        <td style="font-weight: 700; color: var(--primary-brown);">${item.teacherName}</td>
-        <td><span class="badge badge-active">${item.action}</span></td>
-        <td><span style="font-weight: 600;">${item.circleName || "—"}</span></td>
-        <td style="text-align: right; font-size: 0.88rem; line-height: 1.4;">${item.details}</td>
+        <td dir="ltr" style="text-align: center; font-size: 0.85rem; font-weight: 700;">${escapeHtml(formatHijriDate(item.date))} (${escapeHtml(item.time)})</td>
+        <td style="font-weight: 700; color: var(--primary-brown);">${escapeHtml(item.teacherName)}</td>
+        <td><span class="badge badge-active">${escapeHtml(item.action)}</span></td>
+        <td><span style="font-weight: 600;">${escapeHtml(item.circleName) || "—"}</span></td>
+        <td style="text-align: right; font-size: 0.88rem; line-height: 1.4;">${escapeHtml(item.details)}</td>
       </tr>
     `;
   });
@@ -264,7 +410,7 @@ window.exportTeacherLogsExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "عمليات_المعلمات" });
   XLSX.writeFile(
     wb,
-    `سجل_عمليات_المعلمات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `سجل_عمليات_المعلمات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -276,11 +422,7 @@ window.exportTeacherLogsPDF = function () {
   );
 };
 
-// بناء ترويسة وتذييل الطباعة الرسمية الموحّدة (تُستخدم في كل ما يُطبع أو يُصدَّر PDF بالنظام)
-// rightSubText: نص اختياري يظهر تحت الشعار الأيمن (مثال: اسم الحلقة بالتقارير الرسمية)
-// شعارا ترويسة الطباعة الرسمية: report_logo_right.png (أيقونة المسجد/القرآن العامة،
-// نفس تصميم نسخة الإخوة بدون أي نص خاص بهم) و report_logo_left.png (شعار دار
-// المُهتدية النسائية المفرَّغ الخاص بهن).
+// بناء ترويسة وتذييل الطباعة الرسمية الموحّدة (تثبيت اسم أحمد بن عبدالله آل مهدي للتقارير الرسمية دائماً)
 window.buildOfficialPrintChrome = function (
   titleText,
   rightSubText,
@@ -288,72 +430,72 @@ window.buildOfficialPrintChrome = function (
   leftSubText,
 ) {
   const now = new Date();
-  const dateDisplay = now.toLocaleDateString("ar-SA", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  const dateDisplay = formatHijriDate(now);
   const timeDisplay = now.toLocaleTimeString("ar-SA", {
     hour: "2-digit",
     minute: "2-digit",
   });
 
-  const orgName =
-    window.appStore?.settings?.orgName || "دار المُهتدية النسائية";
-  const subTitle = window.appStore?.settings?.subTitle || "جامع الهدى";
-
+  // ملاحظة: هذه الترويسة تُستخدم أيضاً داخل تصدير Word (عبر downloadReportWord)،
+  // ومحرك عرض HTML في Word لا يدعم display:flex إطلاقاً (يُهمَل تماماً فتتكدّس كل
+  // العناصر عمودياً وتكبر الشعارات بلا ضابط) - لذا استُخدم تخطيط بجداول <table> هنا
+  // بدل flex، فهو مدعوم بنفس الشكل في المتصفح والطباعة وWord معاً.
   const header = `
-    <div style="display: flex; justify-content: space-between; align-items: center;">
-      <div style="width: 130px; text-align: right;">
-        <img src="report_logo_right.png" alt="شعار الدار" style="height: 70px; width: auto; object-fit: contain;" />
-        <div style="font-size: 0.6rem; font-weight: 800; color: #6b21a8; margin-top: 2px;">${orgName}</div>
-      </div>
-      <div style="text-align: center; flex: 1;">
-        <h2 style="margin: 3px 0; font-size: 1.35rem; font-weight: 900; color: #6b21a8; font-family: 'Amiri', 'Cairo', serif;">${orgName}</h2>
-        <h4 style="margin: 0; font-size: 0.95rem; font-weight: 800; color: #86198f;">${subTitle}</h4>
-      </div>
-      <div style="width: 130px; text-align: left;">
-        <img src="report_logo_left.png" alt="شعار الدار" style="height: 70px; width: auto; object-fit: contain;" />
-      </div>
-    </div>
-    <div style="height: 2px; width: 100%; margin: 0.5rem 0; background: linear-gradient(90deg, #c084fc, #86198f);"></div>
-    <div style="display: flex; justify-content: center; align-items: center; gap: 1.5rem; border-bottom: 2px double #6b21a8; padding-bottom: 0.7rem; margin-bottom: 1rem;">
-      <div style="text-align: right; min-width: 90px;">
-        ${rightSubText ? `<div style="font-weight:800; color:#7e22ce; font-size:0.8rem; white-space: nowrap;">${rightSubText}</div>` : ""}
-      </div>
-      <div style="text-align: center;">
-        <div style="display: table; max-width: 100%; margin: 0 auto; border: 1.5px solid #c084fc; border-radius: 6px; padding: 0.2rem 0.9rem; background: #faf5ff;">
-          <h3 style="margin: 0; font-size: 0.95rem; font-weight: 900; color: #6b21a8; line-height: 1.3; word-break: break-word;">${titleText}</h3>
-        </div>
-        ${centerSubHtml ? `<div style="margin-top: 4px; font-weight: 800; color: #86198f; font-size: 0.78rem; white-space: nowrap;">${centerSubHtml}</div>` : ""}
-      </div>
-      <div style="text-align: left; min-width: 90px; margin-left: 1.25rem;">
-        ${
-          leftSubText
-            ? `<div style="font-weight:800; color:#86198f; font-size:0.78rem; white-space: nowrap;">${leftSubText}</div>`
-            : `<div style="font-weight:800; color:#86198f; font-size:0.78rem;">${dateDisplay}<br>${timeDisplay}</div>`
-        }
-      </div>
-    </div>
+    <table style="width: 100%; border-collapse: collapse;" role="presentation">
+      <tr>
+        <td style="border: none; width: 130px; text-align: right; vertical-align: middle;">
+          <img src="report_logo_right.png" alt="شعار الدار" style="height: 70px; width: auto; object-fit: contain;" />
+        </td>
+        <td style="border: none; text-align: center; vertical-align: middle;">
+          <h2 style="margin: 3px 0; font-size: 1.35rem; font-weight: 900; color: #6b21a8; font-family: 'Cairo', 'Tajawal', sans-serif;">دار المُهتدية النسائية</h2>
+          <h4 style="margin: 0; font-size: 0.95rem; font-weight: 800; color: #86198f;">جامع الهدى</h4>
+        </td>
+        <td style="border: none; width: 130px; text-align: left; vertical-align: middle;">
+          <img src="report_logo_left.png" alt="شعار الدار" style="height: 70px; width: auto; object-fit: contain;" />
+        </td>
+      </tr>
+    </table>
+    <div style="height: 2px; width: 100%; margin: 0.5rem 0; background: #c084fc;"></div>
+    <table style="width: 100%; border-collapse: collapse; border-bottom: 2px double #6b21a8; padding-bottom: 0.7rem; margin-bottom: 1rem;" role="presentation">
+      <tr>
+        <td style="border: none; width: 130px; text-align: right; padding-right: 10px; vertical-align: middle;">
+          ${rightSubText ? `<div style="font-weight:800; color:#86198f; font-size:0.8rem; white-space: nowrap;">${escapeHtml(rightSubText)}</div>` : ""}
+        </td>
+        <td style="border: none; text-align: center; vertical-align: middle;">
+          <div style="display: table; max-width: 90%; margin: 0 auto; border: 1.5px solid #c084fc; border-radius: 6px; padding: 0.2rem 0.9rem; background: #faf5ff;">
+            <h3 style="margin: 0; font-size: 0.95rem; font-weight: 900; color: #6b21a8; line-height: 1.3; word-break: break-word;">${titleText}</h3>
+          </div>
+          ${centerSubHtml ? `<div style="margin-top: 4px; font-weight: 800; color: #86198f; font-size: 0.78rem; white-space: nowrap;">${centerSubHtml}</div>` : ""}
+        </td>
+        <td style="border: none; width: 130px; text-align: left; padding-left: 10px; vertical-align: middle;">
+          ${
+            leftSubText
+              ? `<div style="font-weight:800; color:#86198f; font-size:0.78rem; white-space: normal; word-wrap: break-word; overflow-wrap: break-word;">${escapeHtml(leftSubText)}</div>`
+              : `<div style="font-weight:800; color:#86198f; font-size:0.78rem;">${dateDisplay}<br>${timeDisplay}</div>`
+          }
+        </td>
+      </tr>
+    </table>
   `;
 
   const footer = `
-    <div style="display: flex; justify-content: space-between; align-items: flex-end; border-top: 1.5px solid #e9d5ff; padding-top: 1rem; margin-top: 1.5rem; font-size: 0.9rem;">
-      <div style="text-align: right;">
-        <strong style="color: #6b21a8;">المنصّة الإلكترونيّة لدار المُهتدية النسائية</strong>
-      </div>
-      <div style="text-align: center;">
-        <div style="font-weight: 800; color: #86198f;">مدير المَجْمَع القرآنيّ</div>
-        <div style="font-weight: 900; color: #6b21a8;">أحمد بن عبدالله آل مهدي</div>
-      </div>
-    </div>
+    <table style="width: 100%; border-collapse: collapse; border-top: 1.5px solid #c084fc; padding-top: 1rem; margin-top: 1.2rem; font-size: 0.9rem; page-break-inside: avoid; break-inside: avoid; page-break-before: avoid; break-before: avoid;" role="presentation">
+      <tr>
+        <td style="border: none; text-align: right; vertical-align: bottom;">
+          <strong style="color: #6b21a8;">المنصّة الإلكترونيّة لدار المُهتدية النسائية</strong>
+        </td>
+        <td style="border: none; text-align: center; vertical-align: bottom;">
+          <div style="font-weight: 800; color: #86198f;">مدير المَجْمَع القرآنيّ</div>
+          <div style="font-weight: 900; color: #6b21a8;">أحمد بن عبدالله آل مهدي</div>
+        </td>
+      </tr>
+    </table>
   `;
 
   return { header, footer };
 };
 
-// إدراج الترويسة كصف إضافي داخل thead الجدول حتى تتكرر تلقائياً بأعلى كل صفحة مطبوعة
-// (thead يتكرر أصلاً بكل المتصفحات عند الطباعة، بعكس أي عنصر خارج الجدول)
+// إدراج الترويسة كصف إضافي داخل thead الجدول
 window.buildRepeatingHeaderTableHtml = function (originalTable, headerHtml) {
   const clone = originalTable.cloneNode(true);
   let thead = clone.querySelector("thead");
@@ -376,6 +518,35 @@ window.buildRepeatingHeaderTableHtml = function (originalTable, headerHtml) {
 };
 
 // دوال الطباعة والتصدير العام
+// انتظار تحميل صور العنصر فعلياً (الشعارات) قبل الطباعة أو التصوير إلى PDF - بدونها قد تُطبع
+// أو تُصوَّر قبل وصولها فتظهر بيضاء. حد أقصى 4 ثوانٍ حتى لا يتعلق شيء
+window.waitForImagesIn = function (root, maxMs = 4000) {
+  const imgs = Array.from((root && root.querySelectorAll("img")) || []);
+  const one = (img) =>
+    new Promise((resolve) => {
+      const done = () => {
+        if (typeof img.decode === "function") {
+          img.decode().then(resolve, resolve);
+        } else resolve();
+      };
+      if (img.complete && img.naturalWidth > 0) done();
+      else {
+        img.addEventListener("load", done, { once: true });
+        img.addEventListener("error", resolve, { once: true });
+      }
+    });
+  return Promise.race([
+    Promise.all(imgs.map(one)),
+    new Promise((r) => setTimeout(r, maxMs)),
+  ]);
+};
+
+// عنوان أساس لنافذة الطباعة حتى تُفتح مسارات الصور النسبية (مثل report_logo_right.png) من
+// موقع البرنامج نفسه في كل المتصفحات
+window.printBaseHref = function () {
+  return String(window.location.href).split("#")[0].split("?")[0].replace(/[^/]*$/, "");
+};
+
 window.printTableElement = function (tableId, title) {
   const table = document.getElementById(tableId);
   if (!table) {
@@ -393,17 +564,26 @@ window.printTableElement = function (tableId, title) {
       : chrome.header + table.outerHTML;
 
   const printWindow = window.open("", "_blank");
+  if (!printWindow) {
+    alert("⚠️ تعذّر فتح نافذة الطباعة، يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مرة أخرى.");
+    return;
+  }
   printWindow.document.write(`
     <html dir="rtl" lang="ar">
       <head>
         <meta charset="utf-8" />
+        <base href="${printBaseHref()}" />
         <title>${title}</title>
         <style>
-          @page { size: A4 landscape; margin: 10mm; }
-          body { font-family: 'Cairo', 'Tajawal', sans-serif; direction: rtl; padding: 15px; }
-          table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 15px; font-size: 11px; }
-          th, td { border: 1px solid #eedffc; padding: 5px 4px; text-align: center; word-wrap: break-word; overflow-wrap: break-word; }
+          @page { size: A4 landscape; margin: 8mm; }
+          body { font-family: 'Cairo', 'Tajawal', sans-serif; direction: rtl; padding: 10px; }
+          table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 10px; font-size: 11px; }
+          thead { display: table-header-group !important; }
+          tbody tr { page-break-inside: avoid !important; break-inside: avoid !important; }
+          th, td { border: 1px solid #6b21a8; padding: 5px 4px; text-align: center; word-wrap: break-word; overflow-wrap: break-word; }
+          table[role="presentation"] td { border: none; padding: 0 4px; }
           th { background-color: #6b21a8; color: #ffffff; font-weight: bold; }
+          tbody tr:nth-child(even) { background-color: #faf5ff; }
           .no-print, button { display: none !important; }
         </style>
       </head>
@@ -415,13 +595,21 @@ window.printTableElement = function (tableId, title) {
   `);
   printWindow.document.close();
   printWindow.focus();
-  setTimeout(() => {
-    printWindow.print();
-    printWindow.close();
-  }, 350);
+  // الطباعة بعد وصول الشعارات فعلياً (كانت بعد 350 ملّي ثانية فقط فتُطبع الصور أحياناً بيضاء)
+  waitForImagesIn(printWindow.document).then(() => {
+    setTimeout(() => {
+      printWindow.onafterprint = () => printWindow.close();
+      printWindow.print();
+      setTimeout(() => {
+        try {
+          printWindow.close();
+        } catch (e) {}
+      }, 60000);
+    }, 150);
+  });
 };
 
-window.directDownloadPDF = function (elementId, filename, title) {
+window.directDownloadPDF = async function (elementId, filename, title) {
   const element = document.getElementById(elementId);
   if (!element) {
     alert("⚠️ لا توجد بيانات متاحة للتنزيل!");
@@ -434,8 +622,19 @@ window.directDownloadPDF = function (elementId, filename, title) {
         ? buildOfficialPrintChrome(title, "")
         : { header: "", footer: "" };
 
-    // بناء نسخة مؤقتة خارج الشاشة تحتوي الترويسة والجدول والتذييل معاً قبل تصديرها PDF
     const isTableElement = element.tagName === "TABLE";
+
+    if (isTableElement && typeof window.generateMultiPagePDF === "function") {
+      window.generateMultiPagePDF(
+        chrome.header,
+        chrome.footer,
+        element,
+        filename,
+        "landscape",
+      );
+      return;
+    }
+
     const contentHtml =
       isTableElement && typeof buildRepeatingHeaderTableHtml === "function"
         ? buildRepeatingHeaderTableHtml(element, chrome.header)
@@ -443,13 +642,14 @@ window.directDownloadPDF = function (elementId, filename, title) {
 
     const wrapper = document.createElement("div");
     wrapper.style.cssText =
-      "position: fixed; top: -99999px; left: -99999px; background:#fff; padding: 1.5rem; width: 1200px; font-family: 'Cairo','Tajawal',sans-serif;";
+      "position: fixed; top: -99999px; left: -99999px; background:#fff; padding: 1.2rem; width: 1200px; font-family: 'Cairo','Tajawal',sans-serif;";
     wrapper.innerHTML = contentHtml + chrome.footer;
     document.body.appendChild(wrapper);
+    await waitForImagesIn(wrapper);
 
     const opt = {
-      margin: [8, 8, 8, 8],
-      filename: `${filename}_${new Date().toISOString().split("T")[0]}.pdf`,
+      margin: [6, 6, 6, 6],
+      filename: `${filename}_${hijriFileStamp()}.pdf`,
       image: { type: "jpeg", quality: 0.98 },
       html2canvas: { scale: 2, useCORS: true },
       jsPDF: { unit: "mm", format: "a4", orientation: "landscape" },
@@ -467,6 +667,166 @@ window.directDownloadPDF = function (elementId, filename, title) {
   } else {
     window.printTableElement(elementId, title);
   }
+};
+
+window.generateMultiPagePDF = async function (
+  chromeHeader,
+  chromeFooter,
+  table,
+  filename,
+  orientation = "landscape",
+) {
+  const isPortrait = orientation === "portrait";
+  const pageWidthMm = isPortrait ? 210 : 297,
+    pageHeightMm = isPortrait ? 297 : 210,
+    marginMm = 6;
+  const usableWidthMm = pageWidthMm - marginMm * 2;
+  const usableHeightMm = pageHeightMm - marginMm * 2;
+  const contentWidthPx = 1200;
+  const scaleMmPerPx = usableWidthMm / contentWidthPx;
+  const usableHeightPx = usableHeightMm / scaleMmPerPx;
+
+  // html2canvas (المرفق ضمن html2pdf) لا يلتقط أي محتوى لعنصر مموضع خارج نافذة
+  // العرض الفعلية (سواء position: fixed أو absolute بإزاحة كبيرة) - ينتج عنه صفحة
+  // PDF بيضاء تماماً رغم عدم وجود أي خطأ برمجي ظاهر. الحل: تثبيت العنصر عند
+  // (0,0) ضمن نافذة العرض الفعلية، وإخفاؤه بصرياً عن المستخدم بواسطة z-index سالب
+  // بدل دفعه بعيداً خارج الشاشة.
+  const makeWrapper = () => {
+    const w = document.createElement("div");
+    w.className = "pdf-export-page-wrapper";
+    w.style.cssText =
+      "position: absolute; top: 0; left: 0; z-index: -1; background:#fff; padding: 1.2rem; width: 1200px; font-family: 'Cairo','Tajawal',sans-serif;";
+    return w;
+  };
+
+  // يعيد بناء الجدول داخل الحاوية المؤقتة بدون id="report-results-table" الأصلي، لذا
+  // تُفرض ألوان الهوية الرسمية هنا صراحةً بدل الاعتماد على تنسيق .data-table العام
+  // (الذي لا يزال يستخدم لون الواجهة القديم) حتى لا يظهر PDF بلون مختلف عن الشاشة
+  const pdfBrandStyleTag = `<style>
+    .pdf-export-page-wrapper thead th { background-color: #6b21a8 !important; color: #ffffff !important; border-bottom-color: #c084fc !important; }
+    .pdf-export-page-wrapper tbody tr:nth-child(even) { background-color: #faf5ff !important; }
+  </style>`;
+
+  const measureWrapper = makeWrapper();
+  document.body.appendChild(measureWrapper);
+  measureWrapper.innerHTML = chromeHeader;
+  const headerHeightPx = measureWrapper.scrollHeight;
+  const tableClone = table.cloneNode(true);
+  measureWrapper.innerHTML = "";
+  measureWrapper.appendChild(tableClone);
+  const theadEl = tableClone.querySelector("thead");
+  const theadHeightPx = theadEl ? theadEl.getBoundingClientRect().height : 0;
+  const bodyRowsClone = Array.from(tableClone.querySelectorAll("tbody tr"));
+  // ارتفاع كل صف فعلياً (الصفوف قد تتفاوت عند التفاف الأسماء/الملاحظات الطويلة)
+  const rowHeightsPx = bodyRowsClone.map((r) => r.getBoundingClientRect().height);
+  measureWrapper.innerHTML = chromeFooter || "";
+  const footerHeightPx = chromeFooter ? measureWrapper.scrollHeight : 0;
+  document.body.removeChild(measureWrapper);
+
+  // 60px = حشو الحاوية (1.2rem أعلى وأسفل) + هامش الجدول
+  const availablePx = usableHeightPx - headerHeightPx - theadHeightPx - 60;
+
+  const allRows = Array.from(table.querySelectorAll("tbody tr"));
+  const pageChunks = [];
+  let currentChunk = [];
+  let currentPx = 0;
+  allRows.forEach((row, i) => {
+    const h = rowHeightsPx[i] || 30;
+    if (currentChunk.length > 0 && currentPx + h > availablePx) {
+      pageChunks.push(currentChunk);
+      currentChunk = [];
+      currentPx = 0;
+    }
+    currentChunk.push(row);
+    currentPx += h;
+  });
+  // التذييل يظهر في الصفحة الأخيرة فقط: إن لم يتّسع بعد آخر صف يُنقل صف أخير إلى صفحة
+  // جديدة بدل أن يُصغَّر محتوى الصفحة كلها أو يُقتطع التذييل
+  if (
+    currentChunk.length > 1 &&
+    currentPx + footerHeightPx > availablePx
+  ) {
+    const movedRow = currentChunk.pop();
+    pageChunks.push(currentChunk);
+    currentChunk = [movedRow];
+  }
+  if (currentChunk.length > 0) pageChunks.push(currentChunk);
+  if (pageChunks.length === 0) pageChunks.push([]);
+
+  const theadHtml = table.querySelector("thead")
+    ? table.querySelector("thead").outerHTML
+    : "";
+  const tableClassAttr = table.className || "";
+  const tableStyleAttr = table.getAttribute("style") || "";
+
+  let pdfDoc = null;
+  for (let pageIdx = 0; pageIdx < pageChunks.length; pageIdx++) {
+    const isLastPage = pageIdx === pageChunks.length - 1;
+    const pageWrapper = makeWrapper();
+    const rowsHtml = pageChunks[pageIdx].map((r) => r.outerHTML).join("");
+    pageWrapper.innerHTML =
+      pdfBrandStyleTag +
+      chromeHeader +
+      `<div class="table-responsive" style="margin-bottom: 0.8rem;"><table class="${tableClassAttr}" style="${tableStyleAttr}"><thead>${theadHtml}</thead><tbody>${rowsHtml}</tbody></table></div>` +
+      (isLastPage ? chromeFooter : "");
+    document.body.appendChild(pageWrapper);
+    await new Promise((r) => setTimeout(r, 30));
+    await waitForImagesIn(pageWrapper);
+
+    const w = pageWrapper.scrollWidth,
+      h = pageWrapper.scrollHeight;
+    const opt = {
+      image: { type: "jpeg", quality: 0.98 },
+      html2canvas: {
+        scale: 2,
+        useCORS: true,
+        width: w,
+        height: h,
+        windowWidth: w,
+        windowHeight: h,
+      },
+      jsPDF: { unit: "mm", format: "a4", orientation },
+    };
+
+    const worker = html2pdf().set(opt).from(pageWrapper);
+    await worker.toCanvas();
+    const canvas = worker.prop.canvas;
+    const imgData = canvas.toDataURL("image/jpeg", 0.98);
+    if (!pdfDoc) {
+      // يُنشأ مستند jsPDF من عنصر صغير جداً (صفحته الأولى المؤقتة تُحذف في النهاية)،
+      // ثم تُوضع كل صفحات التقرير يدوياً بنفس الهوامش بدل ترك html2pdf يوزّع الصفحة
+      // الأولى بلا هوامش وبمقاس مختلف عن بقية الصفحات
+      const seedEl = makeWrapper();
+      seedEl.style.width = "40px";
+      seedEl.style.padding = "0";
+      seedEl.textContent = ".";
+      document.body.appendChild(seedEl);
+      try {
+        const seedWorker = html2pdf()
+          .set({ jsPDF: { unit: "mm", format: "a4", orientation } })
+          .from(seedEl);
+        await seedWorker.toPdf();
+        pdfDoc = seedWorker.prop.pdf;
+      } finally {
+        document.body.removeChild(seedEl);
+      }
+    }
+    pdfDoc.addPage([pageWidthMm, pageHeightMm], orientation);
+    const imgProps = pdfDoc.getImageProperties(imgData);
+    let drawW = usableWidthMm;
+    let drawH = (imgProps.height * drawW) / imgProps.width;
+    // إن زاد ارتفاع المحتوى عن الصفحة يُصغَّر ليتّسع كاملاً بدل أن يُقتطع
+    if (drawH > usableHeightMm) {
+      drawH = usableHeightMm;
+      drawW = (imgProps.width * drawH) / imgProps.height;
+    }
+    const drawX = marginMm + (usableWidthMm - drawW) / 2;
+    pdfDoc.addImage(imgData, "JPEG", drawX, marginMm, drawW, drawH);
+    document.body.removeChild(pageWrapper);
+  }
+
+  pdfDoc.deletePage(1);
+  pdfDoc.save(`${filename}_${hijriFileStamp()}.pdf`);
 };
 
 window.printTeachersTable = function () {
@@ -493,7 +853,8 @@ window.printAccountsTable = function () {
 };
 
 window.printTestsTable = function () {
-  printTableElement("tests-table-element", "سجل الاختبارات والنتائج");
+  if (!generateTestsReport()) return;
+  printTableElement("tests-report-table", "سجل الاختبارات والنتائج");
 };
 
 window.printTeacherNotes = function () {
@@ -510,7 +871,7 @@ window.exportTeachersExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "المعلمات" });
   XLSX.writeFile(
     wb,
-    `قائمة_المعلمات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `قائمة_المعلمات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -532,7 +893,7 @@ window.exportTeachersAttendanceExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "تحضير_المعلمات" });
   XLSX.writeFile(
     wb,
-    `تحضير_المعلمات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `تحضير_المعلمات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -552,21 +913,6 @@ window.exportStudentsPDF = function () {
   );
 };
 
-// تصدير الطالبات (زر منفصل ظاهر أعلى الجدول - كان معطلاً بسبب دالة غير معرّفة)
-window.executeBulkExportStudentsExcel = function () {
-  const table = document.getElementById("students-table-element");
-  if (!table) return;
-  if (typeof XLSX === "undefined") {
-    alert("⚠️ مكتبة Excel غير متوفرة!");
-    return;
-  }
-  const wb = XLSX.utils.table_to_book(table, { sheet: "الطالبات" });
-  XLSX.writeFile(
-    wb,
-    `كشف_الطالبات_${new Date().toISOString().split("T")[0]}.xlsx`,
-  );
-};
-
 window.exportAttendanceExcel = function () {
   const table = document.getElementById("attendance-table-element");
   if (!table) return;
@@ -577,7 +923,7 @@ window.exportAttendanceExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "تحضير_الطالبات" });
   XLSX.writeFile(
     wb,
-    `تحضير_الطالبات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `تحضير_الطالبات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -599,7 +945,7 @@ window.exportAccountsExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "الحسابات" });
   XLSX.writeFile(
     wb,
-    `حسابات_النظام_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `حسابات_النظام_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -612,7 +958,7 @@ window.exportAccountsPDF = function () {
 };
 
 window.exportTestsExcel = function () {
-  const table = document.getElementById("tests-table-element");
+  const table = generateTestsReport();
   if (!table) return;
   if (typeof XLSX === "undefined") {
     alert("⚠️ مكتبة Excel غير متوفرة!");
@@ -621,13 +967,14 @@ window.exportTestsExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "الاختبارات" });
   XLSX.writeFile(
     wb,
-    `سجل_الاختبارات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `سجل_الاختبارات_${hijriFileStamp()}.xlsx`,
   );
 };
 
 window.exportTestsPDF = function () {
+  if (!generateTestsReport()) return;
   directDownloadPDF(
-    "tests-table-element",
+    "tests-report-table",
     "سجل_الاختبارات",
     "سجل الاختبارات والنتائج",
   );
@@ -643,7 +990,7 @@ window.exportTeacherNotesExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "ملاحظات_المعلمات" });
   XLSX.writeFile(
     wb,
-    `ملاحظات_المعلمات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `ملاحظات_المعلمات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -668,8 +1015,7 @@ window.openStudentsFollowupModal = function () {
     document.getElementById("dashboard-date-select")?.value ||
     new Date().toISOString().split("T")[0];
 
-  if (titleEl)
-    titleEl.textContent = `📋 متابعة الطالبات ليوم (${targetDateStr})`;
+  if (titleEl) titleEl.textContent = `📋 متابعة الطالبات ليوم (${formatHijriDate(targetDateStr)})`;
 
   if (thead) {
     thead.innerHTML = `
@@ -690,7 +1036,6 @@ window.openStudentsFollowupModal = function () {
     .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
   const todayAtt = window.appStore?.attendance || [];
   const todayTasm = window.appStore?.tasmeea || [];
-  const isWorkday = isOfficialWorkday(targetDateStr);
 
   const attMap = new Map();
   todayAtt
@@ -707,12 +1052,11 @@ window.openStudentsFollowupModal = function () {
     const circle = (window.appStore?.circles || []).find(
       (c) => c.id === s.circleId,
     );
-    const circleName = circle ? circle.name : "غير مسجلة";
+    const circleName = circle ? circle.name : "غير مسجل";
 
     const att = attMap.get(s.id);
-    let attText = isWorkday
-      ? '<span class="badge badge-danger">🔴 غائبة (تلقائي)</span>'
-      : '<span class="badge" style="background:#e0e0e0; color:#555;">— غير محدد —</span>';
+    let attText =
+      '<span class="badge" style="background:#e0e0e0; color:#555;">— غير محدد —</span>';
 
     if (att) {
       if (att.status === "present")
@@ -727,15 +1071,21 @@ window.openStudentsFollowupModal = function () {
     }
 
     const tasmRecord = tasmMap.get(s.id) || {};
-    const hifzCol = tasmRecord.hifzSurah
-      ? '<span class="badge badge-active" style="font-size:0.85rem;">✅ سمّعت</span>'
-      : '<span class="text-muted">—</span>';
-    const murajaaCol = tasmRecord.murajaaSurah
-      ? '<span class="badge badge-active" style="font-size:0.85rem;">✅ سمّعت</span>'
-      : '<span class="text-muted">—</span>';
-    const tilawaCol = tasmRecord.tilawaSurah
-      ? '<span class="badge badge-active" style="font-size:0.85rem;">✅ سمّعت</span>'
-      : '<span class="text-muted">—</span>';
+    const hifzCol = isTasmeeaSectionStopped(tasmRecord, "hifz")
+      ? '<span class="badge" style="font-size:0.85rem; background:#fff3e0; color:#e65100;">متوقف</span>'
+      : tasmRecord.hifzSurah
+        ? '<span class="badge badge-active" style="font-size:0.85rem;">سمّعت</span>'
+        : '<span class="text-muted">—</span>';
+    const murajaaCol = isTasmeeaSectionStopped(tasmRecord, "murajaa")
+      ? '<span class="badge" style="font-size:0.85rem; background:#fff3e0; color:#e65100;">متوقف</span>'
+      : tasmRecord.murajaaSurah
+        ? '<span class="badge badge-active" style="font-size:0.85rem;">سمّعت</span>'
+        : '<span class="text-muted">—</span>';
+    const tilawaCol = isTasmeeaSectionStopped(tasmRecord, "tilawa")
+      ? '<span class="badge" style="font-size:0.85rem; background:#fff3e0; color:#e65100;">متوقف</span>'
+      : tasmRecord.tilawaSurah
+        ? '<span class="badge badge-active" style="font-size:0.85rem;">سمّعت</span>'
+        : '<span class="text-muted">—</span>';
 
     html += `
       <tr>
@@ -781,7 +1131,7 @@ window.exportStudentsFollowupExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "متابعة_الطالبات" });
   XLSX.writeFile(
     wb,
-    `متابعة_الطالبات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `متابعة_الطالبات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -805,7 +1155,7 @@ window.openDashboardDetailsModal = function (type) {
     new Date().toISOString().split("T")[0];
 
   if (type === "students") {
-    if (titleEl) titleEl.textContent = `👩‍🎓 كشف الطالبات المسجلات بالدار`;
+    if (titleEl) titleEl.textContent = `كشف الطالبات المسجلات بالدار`;
     thead.innerHTML = `
       <tr>
         <th style="width: 45px; text-align: center;">م</th>
@@ -829,19 +1179,19 @@ window.openDashboardDetailsModal = function (type) {
         <tr>
           <td style="text-align: center;">${idx + 1}</td>
           <td style="font-weight: 700;">${escapeHtml(s.name)}</td>
-          <td>${s.nationalId || "—"}</td>
-          <td>${s.parentPhone || s.phone || "—"}</td>
-          <td>${circle ? circle.name : "غير مسجلة"}</td>
-          <td dir="ltr" style="text-align: right;">${s.lastLogin || "لم تدخل بعد"}</td>
-          <td><span class="badge badge-active">نشطة</span></td>
+          <td>${escapeHtml(s.nationalId) || "—"}</td>
+          <td>${escapeHtml(s.parentPhone || s.phone) || "—"}</td>
+          <td>${circle ? escapeHtml(circle.name) : "غير مسجل"}</td>
+          <td dir="ltr" style="text-align: right;">${formatHijriInText(s.lastLogin) || "لم يدخل بعد"}</td>
+          <td><span class="badge badge-active">نشط</span></td>
         </tr>
       `;
     });
     tbody.innerHTML =
       html ||
-      '<tr><td colspan="7" class="text-center text-muted p-4">لا توجد طالبات نشطات</td></tr>';
+      '<tr><td colspan="7" class="text-center text-muted p-4">لا يوجد طالبات نشطات</td></tr>';
   } else if (type === "teachers") {
-    if (titleEl) titleEl.textContent = `👩‍🏫 كشف المعلمات المكلفات بالدار`;
+    if (titleEl) titleEl.textContent = `كشف المعلمات المكلفات بالدار`;
     thead.innerHTML = `
       <tr>
         <th style="width: 45px; text-align: center;">م</th>
@@ -861,20 +1211,20 @@ window.openDashboardDetailsModal = function (type) {
           (Array.isArray(c.teacherIds) && c.teacherIds.includes(t.id)) ||
           c.teacherId === t.id,
       );
-      const circleNames = circles.map((c) => c.name).join(" ، ") || "غير مكلفة";
+      const circleNames = circles.map((c) => c.name).join(" ، ") || "غير مكلف";
       html += `
         <tr>
           <td style="text-align: center;">${idx + 1}</td>
-          <td style="font-weight: 700;">${escapeHtml(t.name)}</td>
+          <td style="font-weight: 700;">${t.name}</td>
           <td>${t.phone || "—"}</td>
           <td>${circleNames}</td>
-          <td dir="ltr" style="text-align: right;">${t.lastLogin || "لم تدخل بعد"}</td>
+          <td dir="ltr" style="text-align: right;">${formatHijriInText(t.lastLogin) || "لم يدخل بعد"}</td>
         </tr>
       `;
     });
     tbody.innerHTML =
       html ||
-      '<tr><td colspan="5" class="text-center text-muted p-4">لا توجد معلمات مسجلات</td></tr>';
+      '<tr><td colspan="5" class="text-center text-muted p-4">لا يوجد معلمات مسجلون</td></tr>';
   } else if (type === "circles") {
     if (titleEl) titleEl.textContent = `🏛️ قائمة الحلقات القرآنية بالدار`;
     thead.innerHTML = `
@@ -895,14 +1245,14 @@ window.openDashboardDetailsModal = function (type) {
           c.teacherId === t.id,
       );
       const teacherNames =
-        assignedTeachers.map((t) => t.name).join(" ، ") || "غير معينة";
+        assignedTeachers.map((t) => t.name).join(" ، ") || "غير معين";
       const stuCount = (window.appStore?.students || []).filter(
-        (s) => s.circleId === c.id && s.status === "active",
+        (s) => studentInCircle(s, c.id) && s.status === "active",
       ).length;
       html += `
         <tr>
           <td style="text-align: center;">${idx + 1}</td>
-          <td style="font-weight: 700;">${escapeHtml(c.name)}</td>
+          <td style="font-weight: 700;">${c.name}</td>
           <td>${teacherNames}</td>
           <td style="text-align: center; font-weight: 800;">${stuCount}</td>
           <td><span class="badge badge-active">${c.status || "نشطة"}</span></td>
@@ -911,10 +1261,10 @@ window.openDashboardDetailsModal = function (type) {
     });
     tbody.innerHTML =
       html ||
-      '<tr><td colspan="5" class="text-center text-muted p-4">لا توجد حلقات معرّفة</td></tr>';
+      '<tr><td colspan="5" class="text-center text-muted p-4">لا توجد حلقات معرفة</td></tr>';
   } else if (type === "present") {
     if (titleEl)
-      titleEl.textContent = `🟢 كشف الطالبات الحاضرات ليوم (${targetDateStr})`;
+      titleEl.textContent = `🟢 كشف الطالبات الحاضرات ليوم (${formatHijriDate(targetDateStr)})`;
     thead.innerHTML = `
       <tr>
         <th style="width: 45px; text-align: center;">م</th>
@@ -943,7 +1293,7 @@ window.openDashboardDetailsModal = function (type) {
         <tr>
           <td style="text-align: center;">${idx + 1}</td>
           <td style="font-weight: 700;">${escapeHtml(s.name)}</td>
-          <td>${escapeHtml(circle ? circle.name : "غير مسجلة")}</td>
+          <td>${escapeHtml(circle ? circle.name : "غير مسجل")}</td>
           <td><span class="badge ${att.status === "present" ? "badge-active" : "badge-warning"}">${statusLabel}</span></td>
           <td>${escapeHtml(att.notes) || "—"}</td>
         </tr>
@@ -951,7 +1301,7 @@ window.openDashboardDetailsModal = function (type) {
     });
     tbody.innerHTML =
       html ||
-      '<tr><td colspan="5" class="text-center text-muted p-4">لا توجد طالبات حاضرات في هذا التاريخ</td></tr>';
+      '<tr><td colspan="5" class="text-center text-muted p-4">لا يوجد طالبات حاضرات في هذا التاريخ</td></tr>';
   }
 
   openModal("modal-dashboard-details");
@@ -985,7 +1335,7 @@ window.exportDashboardDetailsExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "بيانات_لوحة_النظام" });
   XLSX.writeFile(
     wb,
-    `لوحة_النظام_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `لوحة_النظام_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -1000,142 +1350,7 @@ window.exportDashboardDetailsPDF = function () {
   );
 };
 
-// التقاط موقع المديرة الحالي فعلياً عبر GPS الجهاز وتعبئته في حقل موقع الدار
-// (كان هذا الزر معطلاً تماماً بسبب دالة غير معرّفة - تم اكتشافه وإصلاحه أثناء الفحص)
-window.getCurrentLocationCoords = function () {
-  if (!navigator.geolocation) {
-    alert("⚠️ جهازكِ لا يدعم خاصية تحديد الموقع الجغرافي GPS.");
-    return;
-  }
-
-  const input = document.getElementById("set-org-location");
-  alert("📡 جاري تحديد موقعكِ الحالي...");
-
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      const lat = pos.coords.latitude.toFixed(6);
-      const lng = pos.coords.longitude.toFixed(6);
-      if (input) input.value = `${lat}, ${lng}`;
-      alert(`✅ تم تحديد موقعكِ الحالي: ${lat}, ${lng}`);
-    },
-    () => {
-      alert(
-        "❌ تعذر التقاط موقعكِ الجغرافي. يرجى تفعيل الـ GPS وإعطاء الإذن للمتصفح.",
-      );
-    },
-    { enableHighAccuracy: true, timeout: 10000 },
-  );
-};
-
-// تحديد/إلغاء كأس التميز لطالبة معينة ضمن حلقتها (كأس واحد مستقل لكل حلقة، وليس
-// كأساً عاماً واحداً للنظام بالكامل)
-window.setTrophyStudent = function (studentId) {
-  const current = new Set(window.appStore.trophyStudentIds || []);
-  if (current.has(studentId)) {
-    current.delete(studentId);
-  } else {
-    current.add(studentId);
-  }
-  const newTrophyIds = Array.from(current);
-  window.appStore.trophyStudentIds = newTrophyIds;
-
-  if (typeof saveToCloud === "function") {
-    saveToCloud("screenOrder", "current_order", {
-      order: [...(window.appStore.screenOrder || [])],
-      trophyStudentIds: newTrophyIds,
-    });
-  }
-  if (typeof saveLocalStore === "function") saveLocalStore();
-  if (typeof renderScreenView === "function") renderScreenView();
-};
-
-// تصوير/تصغير الصور قبل تخزينها كـ Base64 (يُستخدم لصور الحسابات الشخصية)
-function resizeImageFileToDataUrl(file, maxSize, quality) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > height) {
-          if (width > maxSize) {
-            height = Math.round((height * maxSize) / width);
-            width = maxSize;
-          }
-        } else {
-          if (height > maxSize) {
-            width = Math.round((width * maxSize) / height);
-            height = maxSize;
-          }
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", quality || 0.75));
-      };
-      img.onerror = reject;
-      img.src = e.target.result;
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-// تسجيل حضور المديرة وجميع المعلمات دفعة واحدة لهذا اليوم (توفيراً للوقت في الأيام
-// التي يحضر فيها الجميع فعلياً، بدل تحضير كل معلمة على حدة يدوياً)
-window.markAllTeachersPresent = function () {
-  const dateVal =
-    document.getElementById("teacher-attendance-date-select")?.value ||
-    new Date().toISOString().split("T")[0];
-  const nowTime = new Date().toLocaleTimeString("ar-SA", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  const teachers = window.appStore?.teachers || [];
-  const directorObj = { id: "admin_main" };
-  const allToMark = [directorObj, ...teachers];
-
-  if (!window.appStore.teacherAttendance)
-    window.appStore.teacherAttendance = [];
-
-  allToMark.forEach((t) => {
-    const recordId = `t_att_${t.id}_${dateVal}`;
-    let record = window.appStore.teacherAttendance.find(
-      (a) => a.id === recordId,
-    );
-    if (!record) {
-      record = {
-        id: recordId,
-        teacherId: t.id,
-        date: dateVal,
-        time: nowTime,
-        status: "present",
-        notes: "تحضير يدوي جماعي من المديرة",
-        updatedBy: "admin",
-        createdAt: Date.now(),
-      };
-      window.appStore.teacherAttendance.push(record);
-    } else {
-      record.status = "present";
-      if (!record.time) record.time = nowTime;
-      record.updatedBy = "admin";
-    }
-    if (typeof saveToCloud === "function") {
-      saveToCloud("teacherAttendance", record.id, record);
-    }
-  });
-
-  if (typeof saveLocalStore === "function") saveLocalStore();
-  if (typeof renderTeachersAttendanceTable === "function")
-    renderTeachersAttendanceTable();
-  alert("✅ تم تسجيل حضور المديرة وجميع المعلمات بنجاح لهذا اليوم!");
-};
-
-// ==========================================================================
-// 1. التنقل بين أقسام إدارة الدار (الحلقات، المعلمات، الطالبات)
-// ==========================================================================
+// إدارة الحلقات
 window.switchComplexSection = function (section) {
   const btnCircles = document.getElementById("hub-btn-circles");
   const btnTeachers = document.getElementById("hub-btn-teachers");
@@ -1196,9 +1411,6 @@ window.switchComplexSection = function (section) {
   }
 };
 
-// ==========================================================================
-// 2. إدارة الحلقات (إضافة وتعديل وحذف)
-// ==========================================================================
 window.renderCirclesCards = function () {
   const container = document.getElementById("circles-cards-container");
   if (!container) return;
@@ -1208,9 +1420,9 @@ window.renderCirclesCards = function () {
     .toLowerCase();
   let circlesList = window.appStore?.circles || [];
 
-  const filtered = circlesList.filter(
-    (c) => c.name && c.name.toLowerCase().includes(searchVal),
-  );
+  const filtered = circlesList
+    .filter((c) => c.name && c.name.toLowerCase().includes(searchVal))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   if (filtered.length === 0) {
     container.innerHTML = `
@@ -1239,13 +1451,13 @@ window.renderCirclesCards = function () {
     const teacherNamesStr =
       assignedTeachers.length > 0
         ? assignedTeachers.map((t) => t.name).join(" ، ")
-        : "غير معينة";
+        : "غير معين";
     const circleStudents = (window.appStore?.students || []).filter(
-      (s) => s.circleId === circle.id && s.status === "active",
+      (s) => studentInCircle(s, circle.id) && s.status === "active",
     );
 
     html += `
-      <div class="circle-card" style="background: #ffffff; border: 1px solid var(--border-color); border-radius: 10px; padding: 1.25rem;">
+      <div class="circle-card" style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 1.25rem;">
         <div class="circle-header flex-between mb-2">
           <div class="circle-title">
             <h3 style="font-size: 1.15rem; font-weight: 800; color: var(--primary-brown); margin-bottom: 2px;">${escapeHtml(circle.name)}</h3>
@@ -1254,7 +1466,7 @@ window.renderCirclesCards = function () {
           <span class="badge badge-active">${circle.status || "نشطة"}</span>
         </div>
 
-        <div class="circle-stats-row flex-between p-2 mb-2" style="background: #faf5ff; border-radius: 6px;">
+        <div class="circle-stats-row flex-between p-2 mb-2" style="background: var(--bg-soft-panel); border-radius: 6px;">
           <div>
             <div style="font-size: 1.1rem; font-weight: 800; color: var(--primary-brown);">${circleStudents.length}</div>
             <div style="font-size: 0.75rem; color: #666;">عدد الطالبات</div>
@@ -1266,7 +1478,7 @@ window.renderCirclesCards = function () {
         </div>
 
         <div class="circle-teacher-info mb-3" style="font-size: 0.85rem;">
-          <strong>المعلمات:</strong> <span class="text-muted">${teacherNamesStr}</span>
+          <strong>المعلمات:</strong> <span class="text-muted">${escapeHtml(teacherNamesStr)}</span>
         </div>
 
         <div class="circle-card-actions flex-align-gap">
@@ -1322,7 +1534,7 @@ window.openModalEditCircle = function (circleId) {
   const currentTeacherIds =
     circle.teacherIds || (circle.teacherId ? [circle.teacherId] : []);
   const currentStudents = (window.appStore?.students || [])
-    .filter((s) => s.circleId === circleId)
+    .filter((s) => studentInCircle(s, circleId))
     .map((s) => s.id);
 
   populateCircleTeachersList(currentTeacherIds);
@@ -1338,7 +1550,7 @@ window.populateCircleTeachersList = function (selectedIds = []) {
   const teachers = window.appStore?.teachers || [];
   if (teachers.length === 0) {
     container.innerHTML =
-      '<p class="text-muted p-2" style="font-size:0.85rem;">لا توجد معلمات مسجلات بعد</p>';
+      '<p class="text-muted p-2" style="font-size:0.85rem;">لا يوجد معلمات مسجلون بعد</p>';
     return;
   }
 
@@ -1348,7 +1560,7 @@ window.populateCircleTeachersList = function (selectedIds = []) {
     html += `
       <label class="checkbox-item-row p-1 mb-1" style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem;">
         <input type="checkbox" name="circle_teachers" value="${t.id}" ${isChecked}>
-        <span>${escapeHtml(t.name)}</span>
+        <span>${t.name}</span>
       </label>
     `;
   });
@@ -1364,17 +1576,26 @@ window.populateCircleStudentsList = function (selectedStudentIds = []) {
   );
   if (students.length === 0) {
     container.innerHTML =
-      '<p class="text-muted p-2" style="font-size:0.85rem;">لا توجد طالبات نشطات مسجلات</p>';
+      '<p class="text-muted p-2" style="font-size:0.85rem;">لا يوجد طالبات نشطات مسجلون</p>';
     return;
   }
 
+  // اختيار طالبة من حلقة أخرى يضيفه إلى هذه الحلقة كحلقة إضافية دون إخراجه من
+  // حلقته الأساسية (كان يُنقل بصمت فيختفي من حلقته الأولى)
+  const circles = window.appStore?.circles || [];
+  const editId = document.getElementById("edit-circle-id")?.value || "";
   let html = "";
   students.forEach((s) => {
     const isChecked = selectedStudentIds.includes(s.id) ? "checked" : "";
+    const primary = circles.find((c) => c.id === s.circleId);
+    const note =
+      primary && s.circleId !== editId
+        ? ` <small class="text-muted">(حلقته الأساسية: ${escapeHtml(primary.name)})</small>`
+        : "";
     html += `
       <label class="checkbox-item-row p-1 mb-1" style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem;">
         <input type="checkbox" name="circle_students" value="${s.id}" ${isChecked}>
-        <span>${escapeHtml(s.name)}</span>
+        <span>${escapeHtml(s.name)}${note}</span>
       </label>
     `;
   });
@@ -1406,6 +1627,37 @@ window.filterCircleModalStudents = function () {
         : "none";
     });
 };
+
+// يطبّق اختيار طالبات الحلقة: من ليس له حلقة تصبح أساسيته، ومن له حلقة أخرى تُضاف
+// هذه كحلقة إضافية (لا يخرج من حلقته الأولى). وعند إلغاء اختياره من حلقته الأساسية
+// تُرقّى حلقته الإضافية الأولى (إن وجدت) أساسيةً حتى لا يختفي من كل الحلقات.
+// الطالبات غير النشطين لا يظهرون في القائمة فلا يُمسّون.
+function applyCircleMembership(circleId, selectedIds) {
+  (window.appStore?.students || []).forEach((s) => {
+    if (s.status !== "active") return;
+    const selected = selectedIds.includes(s.id);
+    const extras = Array.isArray(s.extraCircleIds) ? s.extraCircleIds : [];
+    const inExtras = extras.includes(circleId);
+    let changed = false;
+
+    if (selected) {
+      if (s.circleId === circleId || inExtras) return;
+      if (!s.circleId) s.circleId = circleId;
+      else s.extraCircleIds = [...extras, circleId];
+      changed = true;
+    } else if (s.circleId === circleId) {
+      s.circleId = extras[0] || "";
+      s.extraCircleIds = extras.slice(1);
+      changed = true;
+    } else if (inExtras) {
+      s.extraCircleIds = extras.filter((id) => id !== circleId);
+      changed = true;
+    }
+
+    if (changed && typeof saveToCloud === "function")
+      saveToCloud("students", s.id, s);
+  });
+}
 
 window.handleSaveCircle = function (e) {
   if (e && e.preventDefault) e.preventDefault();
@@ -1444,15 +1696,7 @@ window.handleSaveCircle = function (e) {
         saveToCloud("circles", circle.id, circle);
     }
 
-    (window.appStore?.students || []).forEach((s) => {
-      if (selectedStudents.includes(s.id)) {
-        s.circleId = editId;
-        if (typeof saveToCloud === "function") saveToCloud("students", s.id, s);
-      } else if (s.circleId === editId) {
-        s.circleId = "";
-        if (typeof saveToCloud === "function") saveToCloud("students", s.id, s);
-      }
-    });
+    applyCircleMembership(editId, selectedStudents);
 
     alert("✅ تم تعديل بيانات الحلقة بنجاح!");
   } else {
@@ -1471,12 +1715,7 @@ window.handleSaveCircle = function (e) {
     if (typeof saveToCloud === "function")
       saveToCloud("circles", newCircle.id, newCircle);
 
-    (window.appStore?.students || []).forEach((s) => {
-      if (selectedStudents.includes(s.id)) {
-        s.circleId = newCircleId;
-        if (typeof saveToCloud === "function") saveToCloud("students", s.id, s);
-      }
-    });
+    applyCircleMembership(newCircleId, selectedStudents);
 
     alert("✅ تم إنشاء الحلقة بنجاح!");
   }
@@ -1500,10 +1739,19 @@ window.deleteCircle = function (circleId) {
   );
 
   (window.appStore?.students || []).forEach((s) => {
-    if (s.circleId === circleId) {
-      s.circleId = "";
-      if (typeof saveToCloud === "function") saveToCloud("students", s.id, s);
+    const extras = Array.isArray(s.extraCircleIds) ? s.extraCircleIds : [];
+    let changed = false;
+    if (extras.includes(circleId)) {
+      s.extraCircleIds = extras.filter((id) => id !== circleId);
+      changed = true;
     }
+    if (s.circleId === circleId) {
+      s.circleId = (s.extraCircleIds || [])[0] || "";
+      s.extraCircleIds = (s.extraCircleIds || []).slice(1);
+      changed = true;
+    }
+    if (changed && typeof saveToCloud === "function")
+      saveToCloud("students", s.id, s);
   });
 
   if (typeof saveToCloud === "function")
@@ -1515,9 +1763,7 @@ window.deleteCircle = function (circleId) {
   if (typeof updateCircleDropdowns === "function") updateCircleDropdowns();
 };
 
-// ==========================================================================
-// 3. إدارة المعلمات (إضافة وتعديل وصلاحية المسؤولة المالية)
-// ==========================================================================
+// إدارة المعلمات
 window.switchTeacherSubTab = function (tab) {
   const btnList = document.getElementById("tab-btn-teachers-list");
   const btnAtt = document.getElementById("tab-btn-teachers-attendance");
@@ -1560,15 +1806,17 @@ window.renderTeachersTable = function () {
     .toLowerCase();
   const teachers = window.appStore?.teachers || [];
 
-  const filtered = teachers.filter(
-    (t) =>
-      (t.name && t.name.toLowerCase().includes(searchVal)) ||
-      (t.phone && String(t.phone).includes(searchVal)),
-  );
+  const filtered = teachers
+    .filter(
+      (t) =>
+        (t.name && t.name.toLowerCase().includes(searchVal)) ||
+        (t.phone && String(t.phone).includes(searchVal)),
+    )
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   if (filtered.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="5" class="text-center text-muted p-4">لا توجد معلمات مسجلات</td></tr>';
+      '<tr><td colspan="5" class="text-center text-muted p-4">لا يوجد معلمات مسجلون</td></tr>';
     return;
   }
 
@@ -1582,7 +1830,7 @@ window.renderTeachersTable = function () {
     const circleNamesStr =
       teacherCircles.length > 0
         ? teacherCircles.map((c) => c.name).join(" ، ")
-        : "غير مكلفة";
+        : "غير مكلف";
     const financeBadge = t.isFinance
       ? '<span class="badge" style="background:#6b21a8; color:#fff; margin-right:4px;">مسؤولة مالية</span>'
       : "";
@@ -1590,9 +1838,9 @@ window.renderTeachersTable = function () {
     html += `
       <tr>
         <td style="font-weight: 700;">${escapeHtml(t.name)} ${financeBadge}</td>
-        <td>${t.phone || "—"}</td>
-        <td><span style="font-weight: 600; color: var(--text-dark);">${circleNamesStr}</span></td>
-        <td dir="ltr" class="text-muted" style="text-align: right;">${t.lastLogin || "لم تدخل بعد"}</td>
+        <td>${escapeHtml(t.phone) || "—"}</td>
+        <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleNamesStr)}</span></td>
+        <td dir="ltr" class="text-muted" style="text-align: right;">${formatHijriInText(t.lastLogin) || "لم يدخل بعد"}</td>
         <td>
           <div style="display: flex; gap: 0.35rem;">
             <button class="btn btn-outline-brown btn-sm" onclick="openModalEditTeacher('${t.id}')">تعديل</button>
@@ -1626,7 +1874,7 @@ window.openModalAddTeacher = function () {
       html += `
         <label class="checkbox-item-row p-1 mb-1" style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem;">
           <input type="checkbox" name="teacher_circles" value="${c.id}">
-          <span>${escapeHtml(c.name)}</span>
+          <span>${c.name}</span>
         </label>
       `;
     });
@@ -1667,7 +1915,7 @@ window.handleAddTeacher = function (e) {
     phone: phone,
     isFinance: isFinance,
     status: "active",
-    lastLogin: "لم تدخل بعد",
+    lastLogin: "لم يدخل بعد",
     createdAt: Date.now(),
   };
 
@@ -1710,9 +1958,7 @@ window.handleAddTeacher = function (e) {
 
   if (typeof saveLocalStore === "function") saveLocalStore();
   closeModal("modal-add-teacher");
-  alert(
-    "✅ تم إضافة المعلمة وتكليفها بالحلقات بنجاح! (الرقم السري الافتراضي: 1234)",
-  );
+  alert("✅ تم إضافة المعلمة بنجاح! (الرقم السري الافتراضي: 1234)");
   renderTeachersTable();
   if (typeof updateCircleDropdowns === "function") updateCircleDropdowns();
 };
@@ -1757,7 +2003,7 @@ window.openModalEditTeacher = function (teacherId) {
       html += `
         <label class="checkbox-item-row p-1 mb-1" style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem;">
           <input type="checkbox" name="edit_teacher_circles" value="${c.id}" ${isChecked}>
-          <span>${escapeHtml(c.name)}</span>
+          <span>${c.name}</span>
         </label>
       `;
     });
@@ -1865,9 +2111,7 @@ window.deleteTeacher = function (teacherId) {
   if (!teacher) return;
 
   if (
-    !confirm(
-      `هل أنتِ متأكدة من حذف المعلمة (${teacher.name}) نهائياً من النظام؟`,
-    )
+    !confirm(`هل أنتِ متأكدة من حذف المعلمة (${teacher.name}) نهائياً من النظام؟`)
   )
     return;
 
@@ -1922,7 +2166,23 @@ window.toggleTeacherStatus = function (teacherId) {
 
 window.renderTeachersAttendanceTable = function () {
   const tbody = document.getElementById("teachers-attendance-table-body");
+  const thead = document.querySelector(
+    "#teachers-attendance-table-element thead",
+  );
   if (!tbody) return;
+
+  if (thead) {
+    thead.innerHTML = `
+      <tr>
+        <th style="width: 45px; text-align: center">م</th>
+        <th>الاسم</th>
+        <th>الحلقات المكلفة بها</th>
+        <th>وقت التحضير</th>
+        <th>حالة الحضور (تحضير يدوي للمديرة)</th>
+        <th>ملاحظة المديرة</th>
+      </tr>
+    `;
+  }
 
   const dateVal =
     document.getElementById("teacher-attendance-date-select")?.value ||
@@ -1933,47 +2193,63 @@ window.renderTeachersAttendanceTable = function () {
     .trim()
     .toLowerCase();
 
-  const teachers = window.appStore?.teachers || [];
-  const filtered = teachers.filter(
-    (t) => t.name && t.name.toLowerCase().includes(searchVal),
-  );
+  const directorName =
+    window.appStore?.settings?.directorName || "المديرة";
+  const directorObj = {
+    id: "admin_main",
+    name: `${directorName} (المديرة)`,
+    isDirector: true,
+    circleNames: "إداري",
+  };
 
-  if (filtered.length === 0) {
+  const teachers = window.appStore?.teachers || [];
+  let combinedList = [directorObj, ...teachers];
+
+  if (searchVal) {
+    combinedList = combinedList.filter(
+      (t) => t.name && t.name.toLowerCase().includes(searchVal),
+    );
+  }
+
+  if (combinedList.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="7" class="text-center text-muted p-3">لا توجد معلمات مطابقة</td></tr>';
+      '<tr><td colspan="6" class="text-center text-muted p-3">لا يوجد معلمات مطابقون</td></tr>';
     return;
   }
 
   let html = "";
-  filtered.forEach((t, idx) => {
+  combinedList.forEach((t, idx) => {
     const record =
       (window.appStore?.teacherAttendance || []).find(
         (a) => a.teacherId === t.id && a.date === dateVal,
       ) || {};
-    const circles = (window.appStore?.circles || []).filter(
-      (c) =>
-        (Array.isArray(c.teacherIds) && c.teacherIds.includes(t.id)) ||
-        c.teacherId === t.id,
-    );
-    const circleNames = circles.map((c) => c.name).join(" ، ") || "غير مكلفة";
+    let circleNames = t.circleNames;
+    if (!circleNames) {
+      const circles = (window.appStore?.circles || []).filter(
+        (c) =>
+          (Array.isArray(c.teacherIds) && c.teacherIds.includes(t.id)) ||
+          c.teacherId === t.id,
+      );
+      circleNames = circles.map((c) => c.name).join(" ، ") || "غير مكلف";
+    }
 
     html += `
-      <tr>
+      <tr style="${t.isDirector ? "background: #fdfbf7;" : ""}">
         <td style="text-align: center;">${idx + 1}</td>
-        <td style="font-weight: 700;">${escapeHtml(t.name)}</td>
-        <td>${t.phone || "—"}</td>
+        <td style="font-weight: 800; color: ${t.isDirector ? "var(--primary-brown)" : "inherit"};">${t.name}</td>
         <td><span style="font-weight: 600; color: var(--text-dark);">${circleNames}</span></td>
-        <td>${record.time ? `🕒 ${record.time}` : '<span class="text-muted">لم تحضر ذاتياً</span>'}</td>
+        <td>${record.time ? `🕒 ${record.time}` : '<span class="text-muted">لم يُرصد بعد</span>'}</td>
         <td>
           <select class="form-control" style="font-weight: 700;" onchange="setTeacherAttendanceByAdmin('${t.id}', this.value)">
             <option value="" ${!record.status ? "selected" : ""}>— لم يحدد —</option>
             <option value="present" ${record.status === "present" ? "selected" : ""}>🟢 حاضرة</option>
             <option value="absent" ${record.status === "absent" ? "selected" : ""}>🔴 غائبة</option>
+            <option value="late" ${record.status === "late" ? "selected" : ""}>🟡 متأخرة</option>
             <option value="excused" ${record.status === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
           </select>
         </td>
         <td>
-          <input type="text" class="form-control" placeholder="ملاحظة..." value="${record.notes || ""}" onchange="updateTeacherAttendanceNotes('${t.id}', this.value)">
+          <input type="text" class="form-control" placeholder="ملاحظة إدارية..." value="${escapeHtml(record.notes)}" onchange="updateTeacherAttendanceNotes('${t.id}', this.value)">
         </td>
       </tr>
     `;
@@ -1986,6 +2262,10 @@ window.setTeacherAttendanceByAdmin = function (teacherId, status) {
   const dateVal =
     document.getElementById("teacher-attendance-date-select")?.value ||
     new Date().toISOString().split("T")[0];
+  const nowTime = new Date().toLocaleTimeString("ar-SA", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const recordId = `t_att_${teacherId}_${dateVal}`;
 
   if (!window.appStore.teacherAttendance)
@@ -1997,20 +2277,25 @@ window.setTeacherAttendanceByAdmin = function (teacherId, status) {
       id: recordId,
       teacherId: teacherId,
       date: dateVal,
+      time: status === "present" || status === "late" ? nowTime : "",
       status: status,
-      notes: "رصد من المديرة",
+      notes: "رصد يدوي من المديرة",
       updatedBy: "admin",
       createdAt: Date.now(),
     };
     window.appStore.teacherAttendance.push(record);
   } else {
     record.status = status;
+    if ((status === "present" || status === "late") && !record.time) {
+      record.time = nowTime;
+    }
     record.updatedBy = "admin";
   }
 
   if (typeof saveToCloud === "function")
     saveToCloud("teacherAttendance", record.id, record);
   if (typeof saveLocalStore === "function") saveLocalStore();
+  renderTeachersAttendanceTable();
 };
 
 window.updateTeacherAttendanceNotes = function (teacherId, notesVal) {
@@ -2019,20 +2304,134 @@ window.updateTeacherAttendanceNotes = function (teacherId, notesVal) {
     new Date().toISOString().split("T")[0];
   const recordId = `t_att_${teacherId}_${dateVal}`;
 
+  if (!window.appStore.teacherAttendance)
+    window.appStore.teacherAttendance = [];
   let record = (window.appStore?.teacherAttendance || []).find(
     (a) => a.id === recordId,
   );
-  if (record) {
+
+  if (!record) {
+    record = {
+      id: recordId,
+      teacherId: teacherId,
+      date: dateVal,
+      time: "",
+      status: "",
+      notes: notesVal,
+      updatedBy: "admin",
+      createdAt: Date.now(),
+    };
+    window.appStore.teacherAttendance.push(record);
+  } else {
     record.notes = notesVal;
-    if (typeof saveToCloud === "function")
-      saveToCloud("teacherAttendance", record.id, record);
-    if (typeof saveLocalStore === "function") saveLocalStore();
+    record.updatedBy = "admin";
   }
+
+  if (typeof saveToCloud === "function")
+    saveToCloud("teacherAttendance", record.id, record);
+  if (typeof saveLocalStore === "function") saveLocalStore();
 };
 
-// ==========================================================================
-// 4. إدارة الطالبات (إضافة وتعديل واستيراد وحذف جماعي)
-// ==========================================================================
+window.markAllTeachersPresent = async function () {
+  const dateVal =
+    document.getElementById("teacher-attendance-date-select")?.value ||
+    new Date().toISOString().split("T")[0];
+  const nowTime = new Date().toLocaleTimeString("ar-SA", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const teachers = (window.appStore?.teachers || []).filter(
+    (t) => t.status !== "suspended",
+  );
+  const directorObj = { id: "admin_main" };
+  const allToMark = [directorObj, ...teachers];
+
+  if (!window.appStore.teacherAttendance)
+    window.appStore.teacherAttendance = [];
+
+  const dayLabel =
+    typeof formatHijriDate === "function" ? formatHijriDate(dateVal) : dateVal;
+  const dow = new Date(dateVal + "T00:00:00").getDay();
+  const extraDayNote =
+    dow === 5 || dow === 6
+      ? "\n\n⚠️ هذا اليوم جمعة أو سبت، وحضوره يُحسب يوماً إضافياً مدفوعاً في المسير."
+      : "";
+  if (
+    !confirm(
+      `تسجيل حضور كل من لم تُسجَّل له حالة في يوم (${dayLabel})؟\nمن سُجّلت له حالة (غائبة أو مستأذنة أو متأخرة) يبقى كما هو.${extraDayNote}`,
+    )
+  )
+    return;
+
+  // حالات هذا اليوم من الخادم أولاً (قد يكون سجّلها معلمة بنفسه أو جهاز آخر ولم تصل لهذا الجهاز بعد)
+  try {
+    if (typeof dbFirestore === "undefined" || !dbFirestore)
+      throw new Error("offline");
+    const snap = await Promise.race([
+      dbFirestore
+        .collection("teacherAttendance")
+        .where("date", "==", dateVal)
+        .get(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+    ]);
+    mergeCloudItemsIntoLocal(
+      "teacherAttendance",
+      snap.docs.map(cloudDocToLocalItem),
+      null,
+    );
+  } catch (e) {
+    alert(
+      "📶 تعذّر التأكد من حالات هذا اليوم في الخادم الآن، فلم يُسجَّل شيء. تأكدي من الإنترنت ثم أعيدي المحاولة.",
+    );
+    return;
+  }
+
+  let marked = 0;
+  let kept = 0;
+  allToMark.forEach((t) => {
+    const recordId = `t_att_${t.id}_${dateVal}`;
+    const record = window.appStore.teacherAttendance.find(
+      (a) => a.id === recordId,
+    );
+    if (record && record.status) {
+      kept++;
+      return;
+    }
+    const fresh = {
+      id: recordId,
+      teacherId: t.id,
+      date: dateVal,
+      time: nowTime,
+      status: "present",
+      notes: (record && record.notes) || "تحضير يدوي جماعي من المديرة",
+      updatedBy: "admin",
+      createdAt: (record && record.createdAt) || Date.now(),
+    };
+    if (record) Object.assign(record, fresh);
+    else window.appStore.teacherAttendance.push(fresh);
+    marked++;
+    if (typeof saveToCloud === "function") {
+      saveToCloud("teacherAttendance", recordId, {
+        id: recordId,
+        teacherId: t.id,
+        date: dateVal,
+        time: nowTime,
+        status: "present",
+        notes: fresh.notes,
+        updatedBy: "admin",
+      });
+    }
+  });
+
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderTeachersAttendanceTable();
+  alert(
+    `✅ تم تسجيل حضور (${marked}).` +
+      (kept ? `\nوبقي (${kept}) كما هم لأن لهم حالة مسجّلة.` : ""),
+  );
+};
+
+// إدارة الطالبات
 window.switchStudentSubTab = function (tab) {
   const btnActive = document.getElementById("tab-btn-active-students");
   const btnPending = document.getElementById("tab-btn-pending-requests");
@@ -2082,21 +2481,24 @@ window.renderStudentsTable = function () {
     (s) => s.status !== "pending",
   );
 
-  const filtered = studentsList.filter((s) => {
-    const matchesSearch =
-      (s.name && s.name.toLowerCase().includes(searchVal)) ||
-      (s.nationalId && String(s.nationalId).includes(searchVal)) ||
-      (s.phone && String(s.phone).includes(searchVal)) ||
-      (s.parentPhone && String(s.parentPhone).includes(searchVal));
+  const filtered = studentsList
+    .filter((s) => {
+      const matchesSearch =
+        (s.name && s.name.toLowerCase().includes(searchVal)) ||
+        (s.nationalId && String(s.nationalId).includes(searchVal)) ||
+        (s.phone && String(s.phone).includes(searchVal)) ||
+        (s.parentPhone && String(s.parentPhone).includes(searchVal));
 
-    const matchesCircle = circleFilter === "all" || s.circleId === circleFilter;
-    const matchesStatus = s.status === statusFilter;
-    return matchesSearch && matchesCircle && matchesStatus;
-  });
+      const matchesCircle =
+        circleFilter === "all" || studentInCircle(s, circleFilter);
+      const matchesStatus = s.status === statusFilter;
+      return matchesSearch && matchesCircle && matchesStatus;
+    })
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   if (filtered.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="10" class="text-center text-muted p-4">لا توجد طالبات مطابقة للبحث</td></tr>';
+      '<tr><td colspan="11" class="text-center text-muted p-4">لا يوجد طالبات مطابقون للبحث</td></tr>';
     updatePendingBadgeCount();
     return;
   }
@@ -2106,7 +2508,14 @@ window.renderStudentsTable = function () {
     const circle = (window.appStore?.circles || []).find(
       (c) => c.id === s.circleId,
     );
-    const circleName = circle ? circle.name : "غير مسجلة";
+    const extraNames = (Array.isArray(s.extraCircleIds) ? s.extraCircleIds : [])
+      .filter((id) => id !== s.circleId)
+      .map((id) => (window.appStore?.circles || []).find((c) => c.id === id))
+      .filter(Boolean)
+      .map((c) => c.name);
+    const circleName = [circle ? circle.name : "غير مسجل", ...extraNames]
+      .map(escapeHtml)
+      .join(" + ");
 
     html += `
       <tr>
@@ -2114,15 +2523,16 @@ window.renderStudentsTable = function () {
           <input type="checkbox" class="student-row-cb" value="${s.id}" onchange="handleStudentRowSelectionChange()">
         </td>
         <td style="font-weight: 700;">${escapeHtml(s.name)}</td>
-        <td>${s.nationalId || "—"}</td>
-        <td>${s.phone || "—"}</td>
-        <td>${s.parentName || "—"}</td>
-        <td>${s.parentRelation || "—"}</td>
-        <td style="color: var(--primary-brown); font-weight: 700;">${s.parentPhone || "—"}</td>
+        <td>${escapeHtml(s.nationalId) || "—"}</td>
+        <td>${escapeHtml(s.phone) || "—"}</td>
+        <td>${escapeHtml(s.parentName) || "—"}</td>
+        <td>${escapeHtml(s.parentRelation) || "—"}</td>
+        <td style="color: var(--primary-brown); font-weight: 700;">${escapeHtml(s.parentPhone) || "—"}</td>
         <td><span style="font-weight: 600; color: var(--text-dark);">${circleName}</span></td>
+        <td dir="ltr" class="text-muted" style="text-align: right;">${formatHijriInText(s.lastLogin) || "لم يدخل بعد"}</td>
         <td>
           <span class="badge ${s.status === "active" ? "badge-active" : "badge-danger"}">
-            ${s.status === "active" ? "نشطة" : "موقوفة"}
+            ${s.status === "active" ? "نشط" : "موقوف"}
           </span>
         </td>
         <td>
@@ -2149,7 +2559,7 @@ window.handleAddStudent = function (e) {
     document.getElementById("stu-parent-name")?.value || ""
   ).trim();
   const parentRelation = (
-    document.getElementById("stu-parent-relation")?.value || "أم"
+    document.getElementById("stu-parent-relation")?.value || "أب"
   ).trim();
   const parentPhone = (
     document.getElementById("stu-parent-phone")?.value || ""
@@ -2171,6 +2581,7 @@ window.handleAddStudent = function (e) {
     parentPhone: parentPhone,
     circleId: circleId,
     status: "active",
+    lastLogin: "لم يدخل بعد",
     createdAt: Date.now(),
   };
 
@@ -2225,7 +2636,7 @@ window.openModalEditStudentComprehensive = function (studentId) {
   setVal("edit-comp-national-id", student.nationalId);
   setVal("edit-comp-phone", student.phone);
   setVal("edit-comp-parent-name", student.parentName);
-  setVal("edit-comp-parent-relation", student.parentRelation || "أم");
+  setVal("edit-comp-parent-relation", student.parentRelation || "أب");
   setVal("edit-comp-parent-phone", student.parentPhone);
   setVal("edit-comp-status", student.status || "active");
 
@@ -2236,7 +2647,7 @@ window.openModalEditStudentComprehensive = function (studentId) {
 
   const circleSelect = document.getElementById("edit-comp-circle");
   if (circleSelect) {
-    let opts = '<option value="">— غير مسجلة بحلقة —</option>';
+    let opts = '<option value="">— غير مسجل بحلقة —</option>';
     (window.appStore?.circles || []).forEach((c) => {
       opts += `<option value="${c.id}" ${c.id === student.circleId ? "selected" : ""}>${c.name}</option>`;
     });
@@ -2268,7 +2679,7 @@ window.handleSaveStudentComprehensive = function (e) {
     document.getElementById("edit-comp-parent-name")?.value || ""
   ).trim();
   student.parentRelation = (
-    document.getElementById("edit-comp-parent-relation")?.value || "أم"
+    document.getElementById("edit-comp-parent-relation")?.value || "أب"
   ).trim();
   student.parentPhone = (
     document.getElementById("edit-comp-parent-phone")?.value || ""
@@ -2315,14 +2726,13 @@ window.handleSaveStudentComprehensive = function (e) {
   renderStudentsTable();
 };
 
-window.deleteStudent = function (studentId) {
+window.deleteStudent = async function (studentId) {
   const student = (window.appStore?.students || []).find(
     (s) => s.id === studentId,
   );
   if (!student) return;
 
-  if (!confirm(`هل أنتِ متأكدة من حذف الطالبة (${student.name}) نهائياً؟`))
-    return;
+  if (!confirm(`هل أنتِ متأكدة من حذف الطالبة (${student.name}) نهائياً؟`)) return;
 
   window.appStore.students = (window.appStore.students || []).filter(
     (s) => s.id !== studentId,
@@ -2331,14 +2741,15 @@ window.deleteStudent = function (studentId) {
     (u) => u.id !== studentId,
   );
 
-  if (typeof saveToCloud === "function") {
-    saveToCloud("students", studentId, null, true);
-    saveToCloud("users", studentId, null, true);
-  }
   if (typeof saveLocalStore === "function") saveLocalStore();
+  renderStudentsTable();
+
+  if (typeof saveToCloud === "function") {
+    await saveToCloud("students", studentId, null, true);
+    await saveToCloud("users", studentId, null, true);
+  }
 
   alert(`✅ تم حذف الطالبة (${student.name}) بنجاح!`);
-  renderStudentsTable();
 };
 
 window.toggleSelectAllStudents = function (masterCb) {
@@ -2361,7 +2772,7 @@ window.openBulkCircleModal = function (actionType) {
     document.querySelectorAll(".student-row-cb:checked"),
   ).map((cb) => cb.value);
   if (selected.length === 0) {
-    alert("⚠️ يرجى تحديد طالبة واحدة على الأقل من الجدول أولاً!");
+    alert("⚠️ يرجى تحديد طالبة واحد على الأقل من الجدول أولاً!");
     return;
   }
   const typeEl = document.getElementById("bulk-circle-action-type");
@@ -2387,16 +2798,39 @@ window.handleBulkCircleSubmit = function (e) {
   const selectedIds = Array.from(
     document.querySelectorAll(".student-row-cb:checked"),
   ).map((cb) => cb.value);
+  // "إضافة": يبقى الطالبة في حلقته وتُضاف الحلقة الجديدة حلقةً إضافية. "نقل": تتغيّر حلقته
+  // الأساسية (وتُزال الجديدة من إضافياته إن كانت فيها). يُرسل حقلا الحلقة فقط
+  const actionType =
+    document.getElementById("bulk-circle-action-type")?.value || "assign";
+  let changedCount = 0;
   (window.appStore?.students || []).forEach((s) => {
-    if (selectedIds.includes(s.id)) {
+    if (!selectedIds.includes(s.id)) return;
+    const extras = Array.isArray(s.extraCircleIds) ? s.extraCircleIds : [];
+    if (actionType === "transfer") {
+      if (s.circleId === circleId && !extras.includes(circleId)) return;
       s.circleId = circleId;
-      if (typeof saveToCloud === "function") saveToCloud("students", s.id, s);
+      s.extraCircleIds = extras.filter((id) => id !== circleId);
+    } else {
+      if (s.circleId === circleId || extras.includes(circleId)) return;
+      if (!s.circleId) s.circleId = circleId;
+      else s.extraCircleIds = [...extras, circleId];
     }
+    changedCount++;
+    if (typeof saveToCloud === "function")
+      saveToCloud("students", s.id, {
+        id: s.id,
+        circleId: s.circleId,
+        extraCircleIds: s.extraCircleIds || [],
+      });
   });
 
   if (typeof saveLocalStore === "function") saveLocalStore();
   closeModal("modal-bulk-circle");
-  alert(`✅ تم تعيين (${selectedIds.length}) طالبة في الحلقة المحددة بنجاح!`);
+  alert(
+    actionType === "transfer"
+      ? `✅ تم نقل (${changedCount}) طالبة إلى الحلقة المحددة.`
+      : `✅ تمت إضافة (${changedCount}) طالبة إلى الحلقة المحددة، مع بقائهم في حلقاتهم.`,
+  );
   renderStudentsTable();
 };
 
@@ -2427,20 +2861,32 @@ window.executeBulkDeleteStudents = function () {
   });
 
   if (typeof saveLocalStore === "function") saveLocalStore();
-  alert("✅ تم حذف الطالبات المحددة بنجاح!");
+  alert("✅ تم حذف الطالبات المحددين بنجاح!");
   renderStudentsTable();
 };
 
-// ==========================================================================
-// 5. استيراد الطالبات من Excel (7 أعمدة القياسية والرقم السري 1111)
-// ==========================================================================
+window.executeBulkExportStudentsExcel = function () {
+  const table = document.getElementById("students-table-element");
+  if (!table) return;
+  if (typeof XLSX === "undefined") {
+    alert("⚠️ مكتبة Excel غير متوفرة!");
+    return;
+  }
+  const wb = XLSX.utils.table_to_book(table, { sheet: "الطالبات" });
+  XLSX.writeFile(
+    wb,
+    `كشف_الطالبات_${hijriFileStamp()}.xlsx`,
+  );
+};
+
+// استيراد 7 أعمدة Excel
 const STANDARD_7_COLUMNS = [
   { key: "name", label: "1. اسم الطالبة" },
   { key: "nationalId", label: "2. رقم الهوية" },
   { key: "phone", label: "3. جوال الطالبة" },
-  { key: "parentName", label: "4. اسم ولي / ولية الأمر" },
+  { key: "parentName", label: "4. اسم ولي الأمر" },
   { key: "parentRelation", label: "5. صلة القرابة" },
-  { key: "parentPhone", label: "6. جوال التواصل" },
+  { key: "parentPhone", label: "6. جوال ولي الأمر" },
   { key: "circleName", label: "7. اسم الحلقة" },
 ];
 
@@ -2450,7 +2896,7 @@ window.renderExcelColumnMappingInputs = function () {
 
   container.innerHTML = STANDARD_7_COLUMNS.map(
     (col) => `
-    <div style="background: #ffffff; border: 1px solid var(--border-color); border-radius: 6px; padding: 0.5rem; font-size: 0.85rem;">
+    <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; padding: 0.5rem; font-size: 0.85rem;">
       <strong style="color: var(--primary-brown);">${col.label}</strong>
     </div>
   `,
@@ -2496,7 +2942,7 @@ window.executeDynamicExcelImport = function () {
         const phone = String(row[2] || "").trim();
         const parentName =
           String(row[3] || "").trim() || `ولي أمر ${name.split(" ")[0]}`;
-        const parentRelation = String(row[4] || "أم").trim();
+        const parentRelation = String(row[4] || "أب").trim();
         const parentPhone = String(row[5] || "").trim();
         const circleNameInput = String(row[6] || "").trim();
 
@@ -2531,6 +2977,7 @@ window.executeDynamicExcelImport = function () {
           parentPhone: parentPhone,
           circleId: targetCircleId,
           status: "active",
+          lastLogin: "لم يدخل بعد",
           createdAt: Date.now(),
         };
 
@@ -2568,9 +3015,7 @@ window.executeDynamicExcelImport = function () {
   reader.readAsArrayBuffer(file);
 };
 
-// ==========================================================================
-// 6. شاشة إدارة الحسابات
-// ==========================================================================
+// إدارة الحسابات
 window.renderAccountsTable = function () {
   const tbody = document.getElementById("accounts-table-body");
   if (!tbody) return;
@@ -2584,24 +3029,26 @@ window.renderAccountsTable = function () {
     document.getElementById("filter-account-status")?.value || "all";
 
   const users = window.appStore?.users || [];
-  const filtered = users.filter((u) => {
-    const matchesSearch =
-      (u.name && u.name.toLowerCase().includes(searchVal)) ||
-      (u.username && String(u.username).includes(searchVal)) ||
-      (u.phone && String(u.phone).includes(searchVal));
+  const filtered = users
+    .filter((u) => {
+      const matchesSearch =
+        (u.name && u.name.toLowerCase().includes(searchVal)) ||
+        (u.username && String(u.username).includes(searchVal)) ||
+        (u.phone && String(u.phone).includes(searchVal));
 
-    const matchesRole = roleFilter === "all" || u.role === roleFilter;
-    let matchesStatus = true;
-    if (statusFilter === "active") matchesStatus = u.status === "active";
-    else if (statusFilter === "suspended")
-      matchesStatus = u.status === "suspended" || u.status === "archived";
+      const matchesRole = roleFilter === "all" || u.role === roleFilter;
+      let matchesStatus = true;
+      if (statusFilter === "active") matchesStatus = u.status === "active";
+      else if (statusFilter === "suspended")
+        matchesStatus = u.status === "suspended" || u.status === "archived";
 
-    return matchesSearch && matchesRole && matchesStatus;
-  });
+      return matchesSearch && matchesRole && matchesStatus;
+    })
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   if (filtered.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="6" class="text-center text-muted p-4">لا توجد حسابات مطابقة</td></tr>';
+      '<tr><td colspan="7" class="text-center text-muted p-4">لا توجد حسابات مطابقة</td></tr>';
     return;
   }
 
@@ -2609,7 +3056,7 @@ window.renderAccountsTable = function () {
   filtered.forEach((u, idx) => {
     const roleBadge =
       u.role === "admin"
-        ? '<span class="badge" style="background:#581c87; color:#fff;">المديرة</span>'
+        ? '<span class="badge" style="background:#805333; color:#fff;">مديرة</span>'
         : u.role === "teacher"
           ? '<span class="badge" style="background:#6b21a8; color:#fff;">معلمة</span>'
           : u.role === "screen"
@@ -2623,8 +3070,9 @@ window.renderAccountsTable = function () {
         <td style="text-align: center;">${idx + 1}</td>
         <td style="font-weight: 700;">${escapeHtml(u.name)}</td>
         <td>${roleBadge}</td>
-        <td><code>${u.username}</code></td>
-        <td><span class="badge ${isActive ? "badge-active" : "badge-danger"}">${isActive ? "نشطة" : "موقوفة"}</span></td>
+        <td><code>${escapeHtml(u.username)}</code></td>
+        <td><code>${escapeHtml(u.pass) || (u.role === "student" ? "1111" : "1234")}</code></td>
+        <td><span class="badge ${isActive ? "badge-active" : "badge-danger"}">${isActive ? "نشط" : "موقوف"}</span></td>
         <td>
           <div style="display: flex; gap: 0.35rem;">
             <button class="btn btn-outline-brown btn-sm" onclick="openModalEditUserAccount('${u.id}')">تعديل</button>
@@ -2639,6 +3087,31 @@ window.renderAccountsTable = function () {
 
   tbody.innerHTML = html;
 };
+
+function resizeImageFileToDataUrl(file, maxSize, quality) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("تعذر قراءة الملف"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("تعذر تحميل الصورة"));
+      img.onload = () => {
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = maxSize;
+        canvas.height = maxSize;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 window._pendingAccountPhotoDataUrl = null;
 window._pendingAccountPhotoRemoved = false;
@@ -2786,7 +3259,6 @@ window.handleSaveUserAccount = function (e) {
   if (typeof saveToCloud === "function") saveToCloud("users", user.id, user);
   if (typeof saveLocalStore === "function") saveLocalStore();
 
-  // تحديث صورة/اسم الشريط الجانبي فوراً لو كان الحساب المعدَّل هو المستخدمة الحالية نفسها
   if (window.currentUser && window.currentUser.id === user.id) {
     window.currentUser.name = user.name;
     window.currentUser.photoURL = user.photoURL;
@@ -2819,16 +3291,38 @@ window.toggleUserAccountStatus = function (userId) {
   if (typeof saveToCloud === "function") saveToCloud("users", user.id, user);
 
   if (user.role === "student") {
-    const stu = (window.appStore?.students || []).find((s) => s.id === userId);
+    // سجل الطالبة المرتبط بهذا الحساب: بنفس المعرّف، أو (للحسابات القديمة التي أُنشئت بمعرّف
+    // مختلف) باسم المستخدم = رقم الهوية أو الجوال - وإلا كان الإيقاف يمنع الدخول فقط ويبقى
+    // الطالبة "نشطاً" في قوائم المعلمة والتحضير
+    const uname = String(user.username || "").trim();
+    const stu =
+      (window.appStore?.students || []).find((s) => s.id === userId) ||
+      (uname
+        ? (window.appStore?.students || []).find(
+            (s) =>
+              String(s.nationalId || "").trim() === uname ||
+              String(s.phone || "").trim() === uname,
+          )
+        : null);
     if (stu) {
       stu.status = user.status === "active" ? "active" : "archived";
       if (typeof saveToCloud === "function")
         saveToCloud("students", stu.id, stu);
     }
   } else if (user.role === "teacher") {
-    const teach = (window.appStore?.teachers || []).find(
-      (t) => t.userId === userId || t.id === userId,
-    );
+    const uname = String(user.username || "").trim();
+    const teach =
+      (window.appStore?.teachers || []).find(
+        (t) => t.userId === userId || t.id === userId,
+      ) ||
+      (uname
+        ? (window.appStore?.teachers || []).find(
+            (t) =>
+              !t.userId &&
+              (String(t.phone || "").trim() === uname ||
+                String(t.username || "").trim() === uname),
+          )
+        : null);
     if (teach) {
       teach.status = user.status;
       if (typeof saveToCloud === "function")
@@ -2840,9 +3334,7 @@ window.toggleUserAccountStatus = function (userId) {
   renderAccountsTable();
 };
 
-// ==========================================================================
-// 7. شاشات التحضير وملاحظات المعلمات
-// ==========================================================================
+// التحضير: لا غياب تلقائي مسبق، ولكن بمجرد رصد أول طالبة يتم تغييب البقية تلقائياً
 window.renderAttendanceTable = function () {
   const tbody = document.getElementById("attendance-table-body");
   if (!tbody) return;
@@ -2862,18 +3354,24 @@ window.renderAttendanceTable = function () {
   }
 
   let students = (window.appStore?.students || []).filter(
-    (s) => s.circleId === circleId && s.status === "active",
+    (s) => studentInCircle(s, circleId) && s.status === "active",
   );
   if (searchVal)
     students = students.filter(
       (s) => s.name && s.name.toLowerCase().includes(searchVal),
     );
+  students = students.sort((a, b) =>
+    (a.name || "").localeCompare(b.name || "", "ar"),
+  );
 
   if (students.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="4" class="text-center text-muted p-4">لا توجد طالبات في هذه الحلقة</td></tr>';
+      '<tr><td colspan="4" class="text-center text-muted p-4">لا يوجد طالبات في هذه الحلقة</td></tr>';
     return;
   }
+
+  const currentUser = window.currentUser;
+  const isTeacher = currentUser && currentUser.role === "teacher";
 
   let html = "";
   students.forEach((s) => {
@@ -2881,23 +3379,46 @@ window.renderAttendanceTable = function () {
       (window.appStore?.attendance || []).find(
         (a) => a.studentId === s.id && a.date === dateVal,
       ) || {};
-    const curStatus = record.status || "";
+
+    const effectiveStatus = record.status || "";
+    const isLockedForTeacher = isTeacher && effectiveStatus !== "";
+
+    let selectOptionsHtml;
+    if (isTeacher) {
+      selectOptionsHtml = `
+      <option value="" ${effectiveStatus === "" ? "selected" : ""}>— غير محدد —</option>
+      <option value="present" ${effectiveStatus === "present" ? "selected" : ""}>🟢 حاضرة</option>
+      <option value="absent" ${effectiveStatus === "absent" ? "selected" : ""}>🔴 غائبة</option>
+    `;
+      // المعلمة مقيَّد باختيار 3 حالات فقط، لكن لو كانت الحالة الفعلية محدَّدة من
+      // المديرة بقيمة خارج هذه الثلاث (متأخرة/مستأذنة) يجب أن تظهر له كما هي فعلاً
+      // بدل أن يظهر السجل وكأنه "غير محدد" لعدم وجود خيار مطابق يُحدَّد تلقائياً
+      if (effectiveStatus === "late") {
+        selectOptionsHtml += `<option value="late" selected>🟡 متأخرة</option>`;
+      } else if (effectiveStatus === "excused") {
+        selectOptionsHtml += `<option value="excused" selected>🔵 مستأذنة</option>`;
+      }
+    } else {
+      selectOptionsHtml = `
+      <option value="" ${effectiveStatus === "" ? "selected" : ""}>— غير محدد —</option>
+      <option value="present" ${effectiveStatus === "present" ? "selected" : ""}>🟢 حاضرة</option>
+      <option value="late" ${effectiveStatus === "late" ? "selected" : ""}>🟡 متأخرة</option>
+      <option value="absent" ${effectiveStatus === "absent" ? "selected" : ""}>🔴 غائبة</option>
+      <option value="excused" ${effectiveStatus === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
+    `;
+    }
 
     html += `
       <tr>
         <td style="font-weight: 700;">${escapeHtml(s.name)}</td>
-        <td>${getCircleName(s.circleId)}</td>
+        <td>${escapeHtml(getCircleName(s.circleId))}</td>
         <td>
-          <select class="form-control" style="font-weight: 700;" onchange="setStudentAttendance('${s.id}', this.value)">
-            <option value="" ${curStatus === "" ? "selected" : ""}>— غير محدد —</option>
-            <option value="present" ${curStatus === "present" ? "selected" : ""}>🟢 حاضرة</option>
-            <option value="absent" ${curStatus === "absent" ? "selected" : ""}>🔴 غائبة</option>
-            <option value="late" ${curStatus === "late" ? "selected" : ""}>🟡 متأخرة</option>
-            <option value="excused" ${curStatus === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
+          <select class="form-control" style="font-weight: 700;" onchange="setStudentAttendance('${s.id}', this.value)" ${isLockedForTeacher ? 'disabled title="لا يمكن تعديل حالة مسجّلة مسبقاً - متاح لمديرة الدار فقط"' : ""}>
+            ${selectOptionsHtml}
           </select>
         </td>
         <td>
-          <input type="text" class="form-control" placeholder="ملاحظة..." value="${record.notes || ""}" onchange="updateAttendanceNotes('${s.id}', this.value)">
+          <input type="text" class="form-control" placeholder="ملاحظة..." value="${escapeHtml(record.notes) || ""}" onchange="updateAttendanceNotes('${s.id}', this.value)" ${isTeacher ? 'readonly title="تعديل الملاحظات محصور بالإدارة"' : ""}>
         </td>
       </tr>
     `;
@@ -2906,7 +3427,125 @@ window.renderAttendanceTable = function () {
   tbody.innerHTML = html;
 };
 
-window.setStudentAttendance = function (studentId, status) {
+// رسالة تأكيد صغيرة تختفي تلقائياً (بدون حجب الشاشة كالـ alert) - تُستخدم لتأكيد
+// حفظ تعديل بسيط ومتكرر (مثل تغيير حالة تحضير طالبة) دون إزعاج المديرة بنافذة
+// منبثقة يجب إغلاقها يدوياً في كل مرة
+function showQuickSaveConfirmation(message) {
+  let el = document.getElementById("quick-save-confirmation-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "quick-save-confirmation-toast";
+    el.style.cssText =
+      "position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1b5e20; color: #fff; padding: 10px 20px; border-radius: 8px; font-weight: 700; font-size: 0.9rem; z-index: 99999; box-shadow: 0 4px 14px rgba(0,0,0,0.25); transition: opacity 0.3s;";
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.style.opacity = "1";
+  clearTimeout(el._hideTimer);
+  el._hideTimer = setTimeout(() => {
+    el.style.opacity = "0";
+  }, 1800);
+}
+
+// سجل تاريخ التحضير: يحفظ لقطة من حالة السجل قبل أي تعديل عليها (وليس بعدها) -
+// حتى لو حصل خطأ مستقبلي (بشري أو تقني) يقدر المديرة يرجع يشوف الحالة قبل آخر تعديل
+window.logAttendanceHistorySnapshot = function (previousRecord, actor) {
+  if (!previousRecord || !previousRecord.id) return;
+  const entry = {
+    id: `hist_${previousRecord.id}_${Date.now()}`,
+    recordId: previousRecord.id,
+    studentId: previousRecord.studentId,
+    circleId: previousRecord.circleId || "",
+    date: previousRecord.date,
+    previousStatus: previousRecord.status || "",
+    previousNotes: previousRecord.notes || "",
+    changedByName: actor ? actor.name : "غير معروف",
+    changedByRole: actor ? actor.role : "",
+    savedAt: Date.now(),
+  };
+  if (!window.appStore.attendanceHistory) window.appStore.attendanceHistory = [];
+  window.appStore.attendanceHistory.push(entry);
+  if (typeof saveToCloud === "function") {
+    saveToCloud("attendanceHistory", entry.id, entry);
+  }
+};
+
+// نافذة سجل تاريخ التحضير - متاحة للمديرة فقط، تعرض كل تغيير سابق على حضور
+// الحلقة/التاريخ المحدَّدين حالياً بشاشة التحضير (القيمة قبل كل تعديل ومن قام به)
+window.openAttendanceHistoryModal = async function () {
+  const currentUser = window.currentUser;
+  if (!currentUser || currentUser.role !== "admin") {
+    alert("⚠️ سجل تاريخ التحضير متاح لمديرة الدار فقط.");
+    return;
+  }
+
+  const circleId = document.getElementById("attendance-circle-select")?.value;
+  const dateVal = document.getElementById("attendance-date-select")?.value;
+  if (!circleId || !dateVal) {
+    alert("⚠️ يرجى اختيار الحلقة والتاريخ أولاً.");
+    return;
+  }
+
+  const modal = document.getElementById("modal-attendance-history");
+  const tbody = document.getElementById("attendance-history-tbody");
+  if (!modal || !tbody) return;
+
+  tbody.innerHTML =
+    '<tr><td colspan="5" class="text-center text-muted p-3">جاري التحميل...</td></tr>';
+  modal.classList.add("active");
+
+  let entries = [];
+  try {
+    const snap = await dbFirestore
+      .collection("attendanceHistory")
+      .where("circleId", "==", circleId)
+      .where("date", "==", dateVal)
+      .get();
+    entries = snap.docs.map((d) => d.data());
+  } catch (e) {
+    console.error("تعذر جلب سجل تاريخ التحضير:", e);
+  }
+
+  entries.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+
+  const statusLabels = {
+    present: "🟢 حاضرة",
+    absent: "🔴 غائبة",
+    late: "🟡 متأخرة",
+    excused: "🔵 مستأذنة",
+    "": "— غير محدد —",
+  };
+
+  if (entries.length === 0) {
+    tbody.innerHTML =
+      '<tr><td colspan="5" class="text-center text-muted p-3">لا يوجد أي تعديل مسجّل على تحضير هذا اليوم لهذه الحلقة</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = entries
+    .map((e) => {
+      const student = (window.appStore?.students || []).find(
+        (s) => s.id === e.studentId,
+      );
+      const stuName = student ? escapeHtml(student.name) : e.studentId;
+      const when = formatHijriDate(e.savedAt, { withTime: true });
+      return `
+        <tr>
+          <td style="font-weight:700;">${stuName}</td>
+          <td>${statusLabels[e.previousStatus] || e.previousStatus || "—"}</td>
+          <td>${escapeHtml(e.changedByName) || "—"}</td>
+          <td>${e.changedByRole === "admin" ? "المديرة" : e.changedByRole === "teacher" ? "المعلمة" : "—"}</td>
+          <td style="white-space:nowrap;">${when}</td>
+        </tr>
+      `;
+    })
+    .join("");
+};
+
+// رصد التحضير - كل طالبة مستقل تماماً بحاله، لا يُغيَّر أي طالبة آخر تلقائياً أبداً
+// بمجرد تحضير طالبة واحد. المعلمة مقيَّد بثلاث حالات فقط (غير محدد/حاضرة/غائبة) ولا
+// يقدر يعدّل حالة سبق تسجيلها إطلاقاً - المديرة فقط له كل الحالات والتعديل دائماً
+window.setStudentAttendance = async function (studentId, status) {
   const dateVal = document.getElementById("attendance-date-select")?.value;
   const circleId = document.getElementById("attendance-circle-select")?.value;
   const recordId = `att_${studentId}_${dateVal}`;
@@ -2916,6 +3555,32 @@ window.setStudentAttendance = function (studentId, status) {
   if (!window.appStore.attendance) window.appStore.attendance = [];
   let record = window.appStore.attendance.find((a) => a.id === recordId);
 
+  if (isTeacher) {
+    if (status !== "" && status !== "present" && status !== "absent") {
+      alert("⚠️ المعلمة تسجّل فقط (حاضرة) أو (غائبة).");
+      renderAttendanceTable();
+      return;
+    }
+    if (record && record.status && record.status !== "") {
+      alert(
+        "⚠️ لا يمكن تعديل حالة حضور مسجّلة مسبقاً - هذا متاح لمديرة الدار فقط.",
+      );
+      renderAttendanceTable();
+      return;
+    }
+  }
+
+  // حفظ لقطة من القيمة قبل التعديل (سجل تاريخ التحضير) - فقط عند تعديل سجل موجود
+  // فعلاً وله حالة سابقة، حتى يقدر المديرة يرجع لها لاحقاً لو احتاج
+  if (
+    record &&
+    typeof record.status !== "undefined" &&
+    record.status !== status &&
+    typeof window.logAttendanceHistorySnapshot === "function"
+  ) {
+    window.logAttendanceHistorySnapshot(record, currentUser);
+  }
+
   if (!record) {
     record = {
       id: recordId,
@@ -2923,19 +3588,48 @@ window.setStudentAttendance = function (studentId, status) {
       circleId: circleId || "",
       date: dateVal,
       status: status,
-      notes: "",
+      notes: isTeacher ? "تحضير معلمة" : "تحضير إدارة",
+      updatedBy: isTeacher ? "teacher" : "admin",
+      createdAt: Date.now(),
     };
     window.appStore.attendance.push(record);
   } else {
     record.status = status;
     if (circleId) record.circleId = circleId;
+    record.updatedBy = isTeacher ? "teacher" : "admin";
   }
 
-  if (typeof saveToCloud === "function")
-    saveToCloud("attendance", record.id, record);
-  if (typeof saveLocalStore === "function") saveLocalStore();
+  // ننتظر هنا فعلياً نتيجة الحفظ السحابي (بدل إطلاقه دون انتظار) لنعرف بشكل مؤكد
+  // هل وصل التعديل فعلاً للخادم أم لا، بدل افتراض النجاح دائماً بصمت
+  let saveOk = true;
+  if (typeof saveToCloud === "function") {
+    // الحالة فقط، لا نسخة الجوال كاملة ولا الملاحظة الافتراضية: كانت ملاحظة المديرة تُمسح إن
+    // كانت نسخة هذا الجوال قديمة أو لا تحوي السجل أصلاً
+    const attPatch = {
+      id: record.id,
+      studentId: record.studentId,
+      circleId: record.circleId,
+      date: record.date,
+      status: record.status,
+      updatedBy: record.updatedBy,
+    };
+    saveOk = await saveToCloud("attendance", record.id, attPatch);
+  }
 
-  // توثيق حركة تحضير المعلمة في سجل العمليات (كما هو مطبّق في شاشة التسميع)
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderAttendanceTable();
+
+  // تأكيد صريح وبسيط للمديرة أن التعديل وصل فعلاً للخادم (بدل الصمت الذي كان يجعل
+  // فشل الحفظ - إن حدث - غير ملحوظ إلا لاحقاً حين "يعود" التحضير لحالته القديمة).
+  // تنبيه فشل الحفظ نفسه يظهر أصلاً من داخل saveToCloud عند حدوث خطأ فعلي.
+  if (!isTeacher && saveOk) {
+    const student = (window.appStore?.students || []).find(
+      (s) => s.id === studentId,
+    );
+    const stuName = student ? student.name : "الطالبة";
+    showQuickSaveConfirmation(`✅ تم حفظ تحضير (${stuName}) بنجاح`);
+  }
+
   if (isTeacher && typeof window.logTeacherActivity === "function") {
     const student = (window.appStore?.students || []).find(
       (s) => s.id === studentId,
@@ -2959,35 +3653,123 @@ window.setStudentAttendance = function (studentId, status) {
 };
 
 window.updateAttendanceNotes = function (studentId, notesVal) {
+  const currentUser = window.currentUser;
+  if (currentUser && currentUser.role === "teacher") {
+    alert("⚠️ تعديل ملاحظات التحضير محصور بمدير الدار فقط.");
+    renderAttendanceTable();
+    return;
+  }
+
   const dateVal = document.getElementById("attendance-date-select")?.value;
+  const circleId =
+    document.getElementById("attendance-circle-select")?.value || "";
   const recordId = `att_${studentId}_${dateVal}`;
 
+  if (!window.appStore.attendance) window.appStore.attendance = [];
   let record = (window.appStore?.attendance || []).find(
     (a) => a.id === recordId,
   );
-  if (record) {
+
+  if (!record) {
+    record = {
+      id: recordId,
+      studentId: studentId,
+      circleId: circleId,
+      date: dateVal,
+      status: "",
+      notes: notesVal,
+      updatedBy: "admin",
+      createdAt: Date.now(),
+    };
+    window.appStore.attendance.push(record);
+  } else {
     record.notes = notesVal;
-    if (typeof saveToCloud === "function")
-      saveToCloud("attendance", record.id, record);
-    if (typeof saveLocalStore === "function") saveLocalStore();
+    record.updatedBy = "admin";
   }
+
+  if (typeof saveToCloud === "function")
+    saveToCloud("attendance", record.id, {
+      id: record.id,
+      studentId: record.studentId,
+      circleId: record.circleId,
+      date: record.date,
+      notes: notesVal,
+      updatedBy: "admin",
+    });
+  if (typeof saveLocalStore === "function") saveLocalStore();
 };
 
 window.markAllAbsent = function () {
+  const currentUser = window.currentUser;
+  if (currentUser && currentUser.role === "teacher") {
+    alert("⚠️ خاصية تعيين الكل كغائب متاحة لمديرة الدار فقط.");
+    return;
+  }
+
   const circleId = document.getElementById("attendance-circle-select")?.value;
   if (!circleId) {
     alert("⚠️ يرجى اختيار الحلقة أولاً!");
     return;
   }
   const students = (window.appStore?.students || []).filter(
-    (s) => s.circleId === circleId && s.status === "active",
+    (s) => studentInCircle(s, circleId) && s.status === "active",
   );
   students.forEach((s) => setStudentAttendance(s.id, "absent"));
   renderAttendanceTable();
   alert("✅ تم تحديد جميع طالبات الحلقة كـ (غائبة)!");
 };
 
+// تحديد حالة تحضير واحدة (أي حالة من الأربع) لكل طالبات الحلقة دفعة واحدة - متاح
+// للمديرة فقط، بنفس فكرة "الكل غائبة" لكن بأي حالة يختارها بدل الغياب فقط
+window.markAllAttendanceStatus = async function (status) {
+  if (!status) return;
+
+  const currentUser = window.currentUser;
+  if (currentUser && currentUser.role === "teacher") {
+    alert("⚠️ هذه الخاصية متاحة لمديرة الدار فقط.");
+    return;
+  }
+
+  const circleId = document.getElementById("attendance-circle-select")?.value;
+  if (!circleId) {
+    alert("⚠️ يرجى اختيار الحلقة أولاً!");
+    return;
+  }
+
+  const statusLabels = {
+    present: "حاضرة",
+    absent: "غائبة",
+    late: "متأخرة",
+    excused: "مستأذنة",
+  };
+
+  const students = (window.appStore?.students || []).filter(
+    (s) => studentInCircle(s, circleId) && s.status === "active",
+  );
+
+  if (students.length === 0) {
+    alert("⚠️ لا يوجد طالبات نشطات بهذه الحلقة.");
+    return;
+  }
+
+  if (
+    !confirm(
+      `هل أنتِ متأكدة من تحديد جميع طالبات الحلقة (${students.length}) كـ (${statusLabels[status] || status})؟`,
+    )
+  ) {
+    return;
+  }
+
+  await Promise.all(students.map((s) => setStudentAttendance(s.id, status)));
+  renderAttendanceTable();
+  alert(
+    `✅ تم تحديد جميع طالبات الحلقة (${students.length}) كـ (${statusLabels[status] || status}) بنجاح!`,
+  );
+};
+
+// ملاحظات المعلمات
 window.renderTeacherNotesTable = function () {
+  if (!window.currentUser || window.currentUser.role !== "admin") return;
   const tbody = document.getElementById("teacher-notes-table-body");
   if (!tbody) return;
 
@@ -3021,7 +3803,7 @@ window.renderTeacherNotesTable = function () {
 
   if (filtered.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="6" class="text-center text-muted p-4">لا توجد ملاحظات موجهة للإدارة</td></tr>';
+      '<tr><td colspan="6" class="text-center text-muted p-4">لا توجد ملاحظات مسجلة موجهة للإدارة حالياً</td></tr>';
     return;
   }
 
@@ -3047,10 +3829,10 @@ window.renderTeacherNotesTable = function () {
     html += `
       <tr>
         <td style="text-align: center;">${idx + 1}</td>
-        <td>${t.date || "—"}</td>
-        <td style="font-weight: 700;">${teacherName}</td>
-        <td><span style="font-weight: 600; color: var(--text-dark);">${circle ? circle.name : "—"}</span></td>
-        <td style="font-weight: 700; color: var(--primary-brown);">${student ? student.name : "طالبة"}</td>
+        <td>${escapeHtml(formatHijriDate(t.date)) || "—"}</td>
+        <td style="font-weight: 700;">${escapeHtml(teacherName)}</td>
+        <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circle ? circle.name : "—")}</span></td>
+        <td style="font-weight: 700; color: var(--primary-brown);">${escapeHtml(student ? student.name : "طالبة")}</td>
         <td style="white-space: normal; line-height: 1.6;">${escapeHtml(t.adminNotes)}</td>
       </tr>
     `;
@@ -3059,55 +3841,124 @@ window.renderTeacherNotesTable = function () {
   tbody.innerHTML = html;
 };
 
-// ==========================================================================
-// 8. شاشة الاختبارات (إضافة وعرض وحذف)
-// ==========================================================================
-window.renderTestsTable = function () {
-  const tbody = document.getElementById("tests-table-body");
-  if (!tbody) return;
+// الدرجة "90 / 100"، أو لا شيء إطلاقاً إن لم تُكتب درجة
+window.formatTestScore = function (score) {
+  const v = String(score ?? "").trim();
+  return v ? `${escapeHtml(v)} / 100` : "";
+};
 
+// الاختبارات
+// قائمة الاختبارات بعد تطبيق البحث (اسم الطالبة/الحلقة/المرحلية/الجائزة) وفلتر
+// الحلقة والمرحلية، مرتبة بالمرحلية (من الأولى إلى الخامسة عشرة) ثم باسم الطالبة - مشتركة بين
+// الجدول والتقرير المستخرج
+function getFilteredSortedTests() {
   const searchVal = (document.getElementById("search-tests")?.value || "")
     .trim()
     .toLowerCase();
   const circleFilter =
     document.getElementById("filter-test-circle")?.value || "all";
+  const marhaliyaFilter =
+    document.getElementById("filter-test-marhaliya")?.value || "all";
+  const weekFilter =
+    document.getElementById("filter-test-week")?.value || "all";
+  const students = window.appStore?.students || [];
+  const circles = window.appStore?.circles || [];
 
-  const tests = window.appStore?.tests || [];
-  const filtered = tests.filter((t) => {
-    const student = (window.appStore?.students || []).find(
-      (s) => s.id === t.studentId,
+  return (window.appStore?.tests || [])
+    .map((t) => {
+      const student = students.find((s) => s.id === t.studentId);
+      const circle = circles.find((c) => c.id === t.circleId);
+      return {
+        test: t,
+        studentName: student ? student.name : "طالبة",
+        circleName: circle ? circle.name : "—",
+      };
+    })
+    .filter(({ test, studentName, circleName }) => {
+      const matchesCircle =
+        circleFilter === "all" || test.circleId === circleFilter;
+      if (!matchesCircle) return false;
+      if (marhaliyaFilter !== "all" && !sameMarhaliya(test.type, marhaliyaFilter))
+        return false;
+      if (!testMatchesStudyWeek(test, weekFilter)) return false;
+      if (!searchVal) return true;
+      return [studentName, circleName, test.type, test.prize].some(
+        (v) => v && String(v).toLowerCase().includes(searchVal),
+      );
+    })
+    .sort(
+      (a, b) =>
+        marhaliyaOrder(a.test.type) - marhaliyaOrder(b.test.type) ||
+        a.studentName.localeCompare(b.studentName, "ar") ||
+        (a.test.date || "").localeCompare(b.test.date || ""),
     );
-    const matchesSearch =
-      (student && student.name.toLowerCase().includes(searchVal)) ||
-      (t.type && t.type.toLowerCase().includes(searchVal));
-    const matchesCircle = circleFilter === "all" || t.circleId === circleFilter;
-    return matchesSearch && matchesCircle;
-  });
+}
 
-  if (filtered.length === 0) {
-    tbody.innerHTML =
-      '<tr><td colspan="7" class="text-center text-muted p-4">لا توجد اختبارات مسجلة</td></tr>';
-    return;
+window.renderTestsTable = function () {
+  const tbody = document.getElementById("tests-table-body");
+  if (!tbody) return;
+
+  const circleFilterSelect = document.getElementById("filter-test-circle");
+  if (circleFilterSelect) {
+    const currentVal = circleFilterSelect.value || "all";
+    let opts = '<option value="all">كل الحلقات</option>';
+    (window.appStore?.circles || []).forEach((c) => {
+      opts += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`;
+    });
+    circleFilterSelect.innerHTML = opts;
+    circleFilterSelect.value = (window.appStore?.circles || []).some(
+      (c) => c.id === currentVal,
+    )
+      ? currentVal
+      : "all";
   }
 
-  let html = "";
-  filtered.forEach((t) => {
-    const student = (window.appStore?.students || []).find(
-      (s) => s.id === t.studentId,
-    );
-    const circle = (window.appStore?.circles || []).find(
-      (c) => c.id === t.circleId,
-    );
+  const marhaliyaFilterSelect = document.getElementById(
+    "filter-test-marhaliya",
+  );
+  if (marhaliyaFilterSelect) {
+    const currentMarhaliya = marhaliyaFilterSelect.value || "all";
+    marhaliyaFilterSelect.innerHTML = buildMarhaliyaOptionsHtml("", {
+      value: "all",
+      label: "كل المرحليات",
+    });
+    marhaliyaFilterSelect.value = window.MARHALIYA_NAMES.includes(
+      currentMarhaliya,
+    )
+      ? currentMarhaliya
+      : "all";
+  }
 
+  const weekFilterSelect = document.getElementById("filter-test-week");
+  if (weekFilterSelect) {
+    const currentWeek = weekFilterSelect.value || "all";
+    weekFilterSelect.innerHTML = buildStudyWeekOptionsHtml(
+      (window.appStore?.tests || []).map((t) => t.date),
+    );
+    weekFilterSelect.value = [...weekFilterSelect.options].some(
+      (o) => o.value === currentWeek,
+    )
+      ? currentWeek
+      : "all";
+  }
+
+  const rows = getFilteredSortedTests();
+
+  let html = rows.length
+    ? ""
+    : '<tr><td colspan="8" class="text-center text-muted p-4">لا توجد اختبارات مسجلة</td></tr>';
+  rows.forEach(({ test: t, studentName, circleName }) => {
     html += `
       <tr>
-        <td style="font-weight: 700;">${student ? student.name : "طالبة"}</td>
-        <td><span style="font-weight: 600; color: var(--text-dark);">${circle ? circle.name : "—"}</span></td>
-        <td>${t.type || "—"}</td>
-        <td style="font-weight: 700; color: var(--primary-brown);">${t.score || "0"} / 100</td>
-        <td><span class="badge badge-active">${t.rating || "—"}</span></td>
-        <td>${t.date || "—"}</td>
-        <td>
+        <td style="font-weight: 700;">${escapeHtml(studentName)}</td>
+        <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleName)}</span></td>
+        <td>${escapeHtml(t.type) || "—"}</td>
+        <td style="font-weight: 700; color: var(--primary-brown);">${formatTestScore(t.score)}</td>
+        <td>${t.rating ? `<span class="badge badge-active">${escapeHtml(t.rating)}</span>` : ""}</td>
+        <td>${escapeHtml(t.prize)}</td>
+        <td>${escapeHtml(formatHijriDate(t.date)) || "—"}</td>
+        <td class="no-print">
+          <button class="btn btn-outline-brown btn-sm" onclick="openModalEditTest('${t.id}')">تعديل</button>
           <button class="btn btn-danger btn-sm" onclick="deleteTest('${t.id}')">حذف</button>
         </td>
       </tr>
@@ -3115,77 +3966,277 @@ window.renderTestsTable = function () {
   });
 
   tbody.innerHTML = html;
+
+  const reportWrapper = document.getElementById("tests-report-wrapper");
+  if (reportWrapper && reportWrapper.style.display !== "none") {
+    generateTestsReport();
+  }
+};
+
+// استخراج تقرير الاختبارات: جدول نظيف (بدون عمود الإجراءات أو أي أزرار)
+// بترويسة وتذييل الطباعة الرسمية - هو وحده ما يُطبع أو يُصدَّر
+window.generateTestsReport = function () {
+  const wrapper = document.getElementById("tests-report-wrapper");
+  if (!wrapper) return null;
+
+  const rows = getFilteredSortedTests();
+  const cell = "padding: 8px; border: 1px solid #6b21a8; text-align: center;";
+  const head = "padding: 10px 8px; border: 1px solid #6b21a8; text-align: center;";
+
+  let bodyHtml = "";
+  if (rows.length === 0) {
+    bodyHtml =
+      '<tr><td colspan="8" style="padding: 16px; text-align: center;">لا توجد اختبارات مطابقة</td></tr>';
+  } else {
+    rows.forEach(({ test: t, studentName, circleName }, idx) => {
+      bodyHtml += `
+        <tr>
+          <td style="${cell}">${idx + 1}</td>
+          <td style="${cell} font-weight: 800; text-align: right; white-space: nowrap;">${escapeHtml(studentName)}</td>
+          <td style="${cell}">${escapeHtml(circleName)}</td>
+          <td style="${cell}">${escapeHtml(t.type) || "—"}</td>
+          <td style="${cell} font-weight: 700;">${formatTestScore(t.score)}</td>
+          <td style="${cell}">${escapeHtml(t.rating)}</td>
+          <td style="${cell}">${escapeHtml(t.prize)}</td>
+          <td style="${cell}">${escapeHtml(formatHijriDate(t.date)) || "—"}</td>
+        </tr>
+      `;
+    });
+  }
+
+  const circleFilter =
+    document.getElementById("filter-test-circle")?.value || "all";
+  const circle = (window.appStore?.circles || []).find(
+    (c) => c.id === circleFilter,
+  );
+  const chrome = window.buildOfficialPrintChrome(
+    "سجل الاختبارات والنتائج",
+    circle ? circle.name : "كل الحلقات",
+    "",
+    "",
+  );
+
+  wrapper.innerHTML = `
+    <style>
+      #tests-report-table tbody tr:nth-child(even) { background-color: #faf5ff !important; }
+      #tests-report-table thead th { background-color: #6b21a8 !important; color: #ffffff !important; border-bottom-color: #c084fc !important; }
+    </style>
+    <div style="border: 2.5px double #6b21a8; border-radius: 8px; padding: 1.5rem; background: #ffffff;">
+      ${chrome.header}
+      <div class="table-responsive" style="margin-bottom: 0.8rem;">
+        <table class="data-table" id="tests-report-table" style="width: 100%; border-collapse: collapse; border: 1.5px solid #6b21a8;">
+          <thead>
+            <tr>
+              <th style="${head} width: 40px;">م</th>
+              <th style="${head}">اسم الطالبة</th>
+              <th style="${head}">الحلقة</th>
+              <th style="${head}">المرحلية</th>
+              <th style="${head}">الدرجة</th>
+              <th style="${head}">التقدير</th>
+              <th style="${head}">الجائزة</th>
+              <th style="${head}">التاريخ</th>
+            </tr>
+          </thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      </div>
+      ${chrome.footer}
+    </div>
+  `;
+  wrapper.style.display = "block";
+  return document.getElementById("tests-report-table");
+};
+
+const setTestModalMode = (isEdit) => {
+  const title = document.getElementById("test-modal-title");
+  const submit = document.getElementById("test-modal-submit");
+  if (title) title.textContent = isEdit ? "تعديل اختبار" : "تسجيل اختبار جديد";
+  if (submit)
+    submit.textContent = isEdit ? "حفظ التعديلات" : "حفظ الاختبار";
 };
 
 window.openModalAddTest = function () {
-  const circleSelect = document.getElementById("test-circle-select");
-  if (circleSelect) {
-    let opts = '<option value="">— اختر الحلقة —</option>';
-    (window.appStore?.circles || []).forEach((c) => {
-      opts += `<option value="${c.id}">${c.name}</option>`;
-    });
-    circleSelect.innerHTML = opts;
-    circleSelect.value = "";
-  }
+  window.editingTestId = null;
+  window.editingTestStudentId = null;
+  setTestModalMode(false);
+
+  const filterInput = document.getElementById("test-student-filter");
+  if (filterInput) filterInput.value = "";
 
   const stuSelect = document.getElementById("test-student-select");
-  if (stuSelect) {
-    stuSelect.innerHTML = '<option value="">— اختاري الطالبة —</option>';
-    stuSelect.value = "";
-  }
+  if (stuSelect) stuSelect.value = "";
+  populateTestStudentsDropdown();
 
   const typeInput = document.getElementById("test-type");
-  if (typeInput) typeInput.value = "";
+  if (typeInput) {
+    typeInput.innerHTML = buildMarhaliyaOptionsHtml("", {
+      value: "",
+      label: "اختاري المرحلية",
+    });
+    typeInput.value = "";
+  }
 
   const scoreInput = document.getElementById("test-score");
-  if (scoreInput) scoreInput.value = "100";
+  if (scoreInput) scoreInput.value = "";
 
   const ratingSelect = document.getElementById("test-rating");
-  if (ratingSelect) ratingSelect.value = "ممتاز";
+  if (ratingSelect) ratingSelect.value = "";
+
+  const prizeInput = document.getElementById("test-prize");
+  if (prizeInput) prizeInput.value = "";
 
   openModal("modal-add-test");
 };
 
+// تعديل اختبار مسجَّل: نفس نافذة الإضافة معبّأة ببيانات الاختبار (الطالبة، المرحلية،
+// الدرجة، التقدير، الجائزة)؛ يبقى معرّف الاختبار وتاريخه كما هما
+window.openModalEditTest = function (testId) {
+  const test = (window.appStore?.tests || []).find((t) => t.id === testId);
+  if (!test) {
+    alert("⚠️ لم يتم العثور على هذا الاختبار.");
+    return;
+  }
+
+  window.editingTestId = testId;
+  window.editingTestStudentId = test.studentId;
+  setTestModalMode(true);
+
+  const filterInput = document.getElementById("test-student-filter");
+  if (filterInput) filterInput.value = "";
+  populateTestStudentsDropdown();
+  const stuSelect = document.getElementById("test-student-select");
+  if (stuSelect) stuSelect.value = test.studentId || "";
+
+  const typeSelect = document.getElementById("test-type");
+  if (typeSelect) {
+    // قيمة المرحلية القديمة غير الموجودة في القائمة تبقى خياراً محدداً فلا تضيع
+    typeSelect.innerHTML = buildMarhaliyaOptionsHtml(test.type || "", {
+      value: "",
+      label: "اختاري المرحلية",
+    });
+  }
+
+  const scoreInput = document.getElementById("test-score");
+  if (scoreInput) scoreInput.value = test.score ?? "";
+
+  const ratingSelect = document.getElementById("test-rating");
+  if (ratingSelect) {
+    const rating = test.rating || "";
+    if (![...ratingSelect.options].some((o) => o.value === rating)) {
+      ratingSelect.insertAdjacentHTML(
+        "beforeend",
+        `<option value="${escapeHtml(rating)}">${escapeHtml(rating)}</option>`,
+      );
+    }
+    ratingSelect.value = rating;
+  }
+
+  const prizeInput = document.getElementById("test-prize");
+  if (prizeInput) prizeInput.value = test.prize || "";
+
+  openModal("modal-add-test");
+};
+
+// كل الطالبات النشطين بلا اشتراط اختيار الحلقة، مرتبين أبجدياً ويظهر بجانب كل
+// اسم حلقته - والبحث يطابق اسم الطالبة أو اسم الحلقة
 window.populateTestStudentsDropdown = function () {
-  const circleId = document.getElementById("test-circle-select")?.value;
   const stuSelect = document.getElementById("test-student-select");
   if (!stuSelect) return;
 
-  let opts = '<option value="">— اختاري الطالبة —</option>';
-  const list = circleId
-    ? (window.appStore?.students || []).filter(
-        (s) => s.circleId === circleId && s.status === "active",
-      )
-    : (window.appStore?.students || []).filter((s) => s.status === "active");
+  const query = (document.getElementById("test-student-filter")?.value || "")
+    .trim()
+    .toLowerCase();
+  const previousVal = stuSelect.value;
+  const circles = window.appStore?.circles || [];
 
-  list.forEach((s) => {
-    opts += `<option value="${s.id}">${s.name}</option>`;
+  const list = (window.appStore?.students || [])
+    .filter(
+      (s) => s.status === "active" || s.id === window.editingTestStudentId,
+    )
+    .map((s) => {
+      const circle = circles.find((c) => c.id === s.circleId);
+      return { student: s, circleName: circle ? circle.name : "بدون حلقة" };
+    })
+    .filter(
+      ({ student, circleName }) =>
+        !query ||
+        (student.name || "").toLowerCase().includes(query) ||
+        circleName.toLowerCase().includes(query),
+    )
+    .sort((a, b) =>
+      (a.student.name || "").localeCompare(b.student.name || "", "ar"),
+    );
+
+  let opts = "";
+  list.forEach(({ student, circleName }) => {
+    opts += `<option value="${escapeHtml(student.id)}">${escapeHtml(student.name)} — ${escapeHtml(circleName)}</option>`;
   });
-  stuSelect.innerHTML = opts;
+  stuSelect.innerHTML =
+    opts || '<option value="" disabled>لا يوجد طالبة مطابق</option>';
+
+  if (list.some(({ student }) => student.id === previousVal)) {
+    stuSelect.value = previousVal;
+  } else if (list.length === 1) {
+    stuSelect.value = list[0].student.id;
+  }
 };
 
 window.handleSaveTest = function (e) {
   if (e && e.preventDefault) e.preventDefault();
 
-  const circleId = document.getElementById("test-circle-select")?.value || "";
   const studentId = document.getElementById("test-student-select")?.value || "";
   const type = (document.getElementById("test-type")?.value || "").trim();
-  const score = document.getElementById("test-score")?.value || "100";
-  const rating = document.getElementById("test-rating")?.value || "ممتاز";
+  // الدرجة والتقدير والجائزة اختيارية: ما لم يُكتب يبقى فارغاً
+  const score = (document.getElementById("test-score")?.value || "").trim();
+  const rating = document.getElementById("test-rating")?.value || "";
+  const prize = (document.getElementById("test-prize")?.value || "").trim();
 
-  if (!circleId || !studentId || !type) {
-    alert("يرجى اختيار الحلقة، الطالبة، ونوع الاختبار.");
+  const student = (window.appStore?.students || []).find(
+    (s) => s.id === studentId,
+  );
+  if (!student || !type) {
+    alert("يرجى اختيار الطالبة والمرحلية.");
     return;
   }
 
+  if (window.editingTestId) {
+    const existing = (window.appStore?.tests || []).find(
+      (t) => t.id === window.editingTestId,
+    );
+    if (existing) {
+      // الحلقة تتغير فقط إن تغيّر الطالبة، وإلا تبقى حلقة الاختبار الأصلية كما سُجّلت
+      if (existing.studentId !== studentId) {
+        existing.circleId = student.circleId || "";
+      }
+      existing.studentId = studentId;
+      existing.type = type;
+      existing.score = score;
+      existing.rating = rating;
+      existing.prize = prize;
+
+      if (typeof saveToCloud === "function")
+        saveToCloud("tests", existing.id, existing);
+      if (typeof saveLocalStore === "function") saveLocalStore();
+
+      window.editingTestId = null;
+      window.editingTestStudentId = null;
+      closeModal("modal-add-test");
+      alert("✅ تم حفظ التعديل بنجاح!");
+      renderTestsTable();
+      return;
+    }
+  }
+
+  const now = new Date();
   const newTest = {
     id: "test_" + Date.now(),
-    circleId,
+    circleId: student.circleId || "",
     studentId,
     type,
     score,
     rating,
-    date: new Date().toISOString().split("T")[0],
+    prize,
+    date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`,
     createdAt: Date.now(),
   };
 
@@ -3214,12 +4265,31 @@ window.deleteTest = function (testId) {
   renderTestsTable();
 };
 
-// ==========================================================================
-// 9. لوحة نجمات التميز والتميز الأسبوعي (شروط صارمة: حضور 4 أيام + ممتاز فقط أو فارغ)
-// ==========================================================================
+// لوحة التميز والشاشة الذكية
 function getSundayToWednesdayDatesForWeek(weekOption = "current") {
   const now = new Date();
   const dayOfWeek = now.getDay();
+
+  if (weekOption === "screen_cycle") {
+    // أسبوع التميز المعروض (الشاشة ورسالة الطالبة): من الخميس حتى الأربعاء التالي يُعرض
+    // أسبوع الأحد-الأربعاء الذي انتهى، أي آخر أربعاء قبل اليوم (يوم الأربعاء نفسه يعرض
+    // الأسبوع السابق لأن تسميعه لم يكتمل بعد)
+    const daysSinceWednesday = (dayOfWeek - 3 + 7) % 7 || 7;
+    const referenceWednesday = new Date(now);
+    referenceWednesday.setDate(now.getDate() - daysSinceWednesday);
+    const sunday = new Date(referenceWednesday);
+    sunday.setDate(referenceWednesday.getDate() - 3);
+    const days = [];
+    for (let i = 0; i < 4; i++) {
+      const d = new Date(sunday);
+      d.setDate(sunday.getDate() + i);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      days.push(`${y}-${m}-${day}`);
+    }
+    return days;
+  }
 
   let offsetWeeks = 0;
   if (weekOption === "w_1") offsetWeeks = 1;
@@ -3241,6 +4311,79 @@ function getSundayToWednesdayDatesForWeek(weekOption = "current") {
   }
   return days;
 }
+
+// رقم أسبوع التميز وفترته بالهجري، مثال: "الأسبوع 6 من الأحد 22 ربيع الآخر إلى الأربعاء
+// 25 ربيع الآخر 1448هـ" - الترقيم مستمر من الأحد 30 أغسطس 2026
+const TAMAYUZ_WEEK_EPOCH_SUNDAY = new Date(2026, 7, 30);
+// أسابيع الدوام: الأسبوع 1 يبدأ الأحد 30 أغسطس 2026 (أول يوم دوام)، وكل أسبوع من الأحد إلى
+// السبت، فما يُسجَّل في الخميس-السبت (الإجازة) يتبع الأسبوع الذي انتهى
+window.getStudyWeekNumber = function (dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ""));
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  const diffDays = Math.round((d - TAMAYUZ_WEEK_EPOCH_SUNDAY) / 86400000);
+  return Math.floor(diffDays / 7) + 1;
+};
+
+window.getStudyWeekRange = function (weekNum) {
+  const sunday = new Date(TAMAYUZ_WEEK_EPOCH_SUNDAY);
+  sunday.setDate(sunday.getDate() + (weekNum - 1) * 7);
+  const wednesday = new Date(sunday);
+  wednesday.setDate(sunday.getDate() + 3);
+  const fmt = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { sunday: fmt(sunday), wednesday: fmt(wednesday) };
+};
+
+window.getStudyWeekLabel = function (weekNum) {
+  if (weekNum < 1) return "قبل بداية الدوام";
+  const r = getStudyWeekRange(weekNum);
+  return `الأسبوع ${weekNum} (${formatHijriDate(r.sunday)} – ${formatHijriDate(r.wednesday)})`;
+};
+
+// خيارات قائمة الأسابيع: "كل الأسابيع" ثم من الأسبوع 1 حتى الأسبوع الحالي (الأحدث أولاً)،
+// مع أي أسبوع آخر فيه سجلات
+window.buildStudyWeekOptionsHtml = function (extraDates) {
+  const current = getStudyWeekNumber(
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}`,
+  );
+  const weeks = new Set();
+  for (let w = 1; w <= Math.max(1, current); w++) weeks.add(w);
+  (extraDates || []).forEach((d) => {
+    const w = getStudyWeekNumber(d);
+    if (w !== null) weeks.add(w < 1 ? 0 : w);
+  });
+  let html = '<option value="all">كل الأسابيع</option>';
+  Array.from(weeks)
+    .sort((a, b) => b - a)
+    .forEach((w) => {
+      html += `<option value="${w}">${getStudyWeekLabel(w)}</option>`;
+    });
+  return html;
+};
+
+window.testMatchesStudyWeek = function (test, weekFilter) {
+  if (!weekFilter || weekFilter === "all") return true;
+  const w = getStudyWeekNumber(test && test.date);
+  if (w === null) return false;
+  return String(w < 1 ? 0 : w) === String(weekFilter);
+};
+
+window.getTamayuzDisplayWeekLabel = function () {
+  const days = getSundayToWednesdayDatesForWeek("screen_cycle");
+  if (!days || days.length < 4) return "";
+  const [sy, sm, sd] = days[0].split("-").map(Number);
+  const [, wm, wd] = days[3].split("-").map(Number);
+  const sundayDate = new Date(sy, sm - 1, sd);
+  const diffDays = Math.round(
+    (sundayDate - TAMAYUZ_WEEK_EPOCH_SUNDAY) / (24 * 60 * 60 * 1000),
+  );
+  const weekNum = Math.max(1, Math.floor(diffDays / 7) + 1);
+  if (window.HIJRI_SUPPORTED) {
+    return `الأسبوع ${weekNum} من الأحد ${formatHijriDate(days[0])} إلى الأربعاء ${formatHijriDate(days[3])}`;
+  }
+  return `الأسبوع ${weekNum} من الأحد ${sd} / ${sm} إلى الأربعاء ${wd} / ${wm}`;
+};
 
 function isStudentTamayuzForWeek(studentId, weekOption = "current") {
   const weekDays = getSundayToWednesdayDatesForWeek(weekOption);
@@ -3265,15 +4408,16 @@ function isStudentTamayuzForWeek(studentId, weekOption = "current") {
     const tasm = (window.appStore?.tasmeea || []).find(
       (t) => t.studentId === studentId && t.date === day,
     );
-    if (tasm) {
-      if (
-        !isCleanMumtazOrEmpty(tasm.hifzRating) ||
-        !isCleanMumtazOrEmpty(tasm.murajaaRating) ||
-        !isCleanMumtazOrEmpty(tasm.tilawaRating) ||
-        !isCleanMumtazOrEmpty(tasm.rating)
-      ) {
-        return false;
-      }
+    if (!tasm) {
+      return false;
+    }
+    if (
+      !isCleanMumtazOrEmpty(tasm.hifzRating) ||
+      !isCleanMumtazOrEmpty(tasm.murajaaRating) ||
+      !isCleanMumtazOrEmpty(tasm.tilawaRating) ||
+      !isCleanMumtazOrEmpty(tasm.rating)
+    ) {
+      return false;
     }
   }
 
@@ -3316,7 +4460,7 @@ window.renderTamayuzBoard = function () {
     tbody.innerHTML = `
       <tr>
         <td colspan="5" class="text-center text-muted p-4">
-          لا توجد طالبات متميزات لهذا الأسبوع (يشترط حضور 4 أيام كاملة من الأحد إلى الأربعاء والحصول على ممتاز في جميع المقررات)
+          لا يوجد طالبات متميزات لهذا الأسبوع (يشترط حضور 4 أيام كاملة من الأحد إلى الأربعاء والحصول على ممتاز في جميع المقررات)
         </td>
       </tr>
     `;
@@ -3329,15 +4473,17 @@ window.renderTamayuzBoard = function () {
       (c) => c.id === stu.circleId,
     );
     const circleName = circle ? circle.name : "جامع الهدى";
-    const isFirst = idx === 0;
+    const isTrophyWinner = (window.appStore?.trophyStudentIds || []).includes(
+      stu.id,
+    );
 
     html += `
       <tr>
-        <td style="font-weight: 800;">${isFirst ? "🏆 " : "⭐ "}${escapeHtml(stu.name)}</td>
-        <td><span style="font-weight: 600; color: var(--text-dark);">${circleName}</span></td>
+        <td style="font-weight: 800;">${isTrophyWinner ? "🏆 " : "⭐ "}${escapeHtml(stu.name)}</td>
+        <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleName)}</span></td>
         <td><span class="badge badge-active">100% (حضور 4 / 4 أيام)</span></td>
-        <td><span class="badge badge-active">متقنة (ممتاز)</span></td>
-        <td><span class="badge" style="background:#6b21a8; color:#fff;">${isFirst ? "المركز الأول 🏆" : `متميزة #${idx + 1}`}</span></td>
+        <td><span class="badge badge-active">متقن (ممتاز)</span></td>
+        <td><span class="badge" style="background:#805333; color:#fff;">${isTrophyWinner ? "الكأس 🏆" : `متميزة #${idx + 1}`}</span></td>
       </tr>
     `;
   });
@@ -3345,7 +4491,6 @@ window.renderTamayuzBoard = function () {
   tbody.innerHTML = html;
 };
 
-// تفعيل/إلغاء وضع ملء الشاشة للوحة العرض المتحركة فقط (بدون أي عناصر أخرى من الصفحة)
 function exitScreenFullscreenIfActive() {
   const exit =
     document.exitFullscreen ||
@@ -3374,7 +4519,6 @@ window.toggleScreenFullscreen = function () {
   }
 };
 
-// الضغط في أي مكان على اللوحة نفسها أثناء ملء الشاشة يخرج منها مباشرة
 document.addEventListener("click", () => {
   if (
     document.fullscreenElement &&
@@ -3392,100 +4536,507 @@ document.addEventListener("fullscreenchange", () => {
     : "🖥️ ملء الشاشة";
 });
 
+// "المركز الأول" على الشاشة: يختاره المديرة لكل حلقة (أكثر من طالبة مسموح). يُحفظ لكل أسبوع
+// تحت أحد ذلك الأسبوع، فيبدأ كل أسبوع جديد بلا اختيار (السلوك المعتاد: أول طالبة في الحلقة)،
+// وتبقى اختيارات الأسابيع السابقة محفوظة في البيانات لتقرير التميز لاحقاً
+function getScreenTamayuzWeekKey() {
+  const days = getSundayToWednesdayDatesForWeek("screen_cycle");
+  return days && days[0] ? days[0] : "";
+}
+
+function firstPlaceCircleKey(circleId) {
+  return String(circleId || "_none");
+}
+
+function getFirstPlaceIdsForCircle(circleId, weekKey) {
+  const byWeek = window.appStore?.firstPlaceByWeek;
+  const week =
+    byWeek && typeof byWeek === "object" ? byWeek[weekKey] : null;
+  const ids =
+    week && Array.isArray(week[firstPlaceCircleKey(circleId)])
+      ? week[firstPlaceCircleKey(circleId)]
+      : [];
+  return ids.map(String);
+}
+
 window.renderScreenView = function () {
   const grid = document.getElementById("mosque-screen-grid");
   const tbody = document.getElementById("screen-manage-table-body");
+  const qualifyingStudents = getQualifyingTamayuzStudents("screen_cycle");
+  const screenWeekKey = getScreenTamayuzWeekKey();
 
-  const students = getQualifyingTamayuzStudents("current");
-
-  // الطالبة "الأولى" في كل حلقة (أول من تظهر ضمن ترتيب المتميزات الخاص بتلك
-  // الحلقة تحديداً) هي وحدها المؤهلة لنيل كأس التميز - بقية طالبات نفس الحلقة
-  // غير مؤهلات للكأس مهما كان ترتيبهن
+  // أصحاب الشريط الأول في كل حلقة: من اختارهم المديرة "مركز أول" هذا الأسبوع، وإن لم يختر
+  // أحداً في الحلقة فأول طالبة فيها كالمعتاد. الكأس متاح لأي منهم
   const circleLeaderIds = new Set();
+  const firstPlaceIds = new Set();
   {
-    const seenCircles = new Set();
-    students.forEach((stu) => {
-      if (!seenCircles.has(stu.circleId)) {
-        seenCircles.add(stu.circleId);
-        circleLeaderIds.add(stu.id);
+    const byCircle = {};
+    qualifyingStudents.forEach((stu) => {
+      const k = firstPlaceCircleKey(stu.circleId);
+      (byCircle[k] = byCircle[k] || []).push(stu);
+    });
+    Object.keys(byCircle).forEach((k) => {
+      const list = byCircle[k];
+      const picked = new Set(getFirstPlaceIdsForCircle(k, screenWeekKey));
+      const pickedHere = list.filter((s) => picked.has(String(s.id)));
+      if (pickedHere.length) {
+        pickedHere.forEach((s) => {
+          firstPlaceIds.add(s.id);
+          circleLeaderIds.add(s.id);
+        });
+      } else {
+        circleLeaderIds.add(list[0].id);
       }
     });
   }
 
-  // الكأس لا يُمنح تلقائياً أبداً - فقط من حدّدته المديرة صراحةً عبر مربع
-  // الاختيار في جدول "التحكم في ترتيب ظهور نجمات التميز" (كأس واحد كحد أقصى
-  // لكل حلقة بما أن المؤهلة الوحيدة هي "الأولى" فيها)
   const trophyStudentIds = new Set(window.appStore?.trophyStudentIds || []);
+  const now = new Date();
+  const todayStr = now.toISOString().split("T")[0];
 
-  if (grid) {
-    if (students.length === 0) {
-      grid.innerHTML = `
-        <div class="empty-state-card" style="grid-column:1/-1; padding:2.5rem; text-align:center; background:#fff; border-radius:10px;">
-          <h3>لوحة نجمات التميز الأسبوعي</h3>
-          <p class="text-muted">لا توجد طالبات حققن شروط التميز لهذا الأسبوع حتى الآن (حضور 4 أيام من الأحد للأربعاء وتقييم ممتاز)</p>
-        </div>
-      `;
-    } else {
-      let gridHtml = "";
-      students.forEach((stu, idx) => {
-        const circle = (window.appStore?.circles || []).find(
-          (c) => c.id === stu.circleId,
-        );
-        const circleName = circle ? circle.name : "جامع الهدى";
-        const isFirst = idx === 0;
-        const isTrophyWinner = trophyStudentIds.has(stu.id);
+  const shortenNameForScreen = (fullName) => {
+    const tokens = String(fullName || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const connectors = new Set(["بن", "ابن", "آل", "ال"]);
+    const result = [];
+    let contentCount = 0;
+    for (let i = 0; i < tokens.length && contentCount < 3; i++) {
+      result.push(tokens[i]);
+      if (!connectors.has(tokens[i])) contentCount++;
+    }
+    if (
+      connectors.has(result[result.length - 1]) &&
+      result.length < tokens.length
+    ) {
+      result.push(tokens[result.length]);
+    }
+    return result.join(" ");
+  };
 
-        gridHtml += `
-          <div class="card" style="text-align: center; border: ${isFirst ? "2px solid var(--primary-brown)" : "1px solid var(--border-color)"}; background: ${isFirst ? "#faf5ff" : "#fff"}; border-radius: 10px; padding: 1.25rem;">
-            <div style="font-size: 1.6rem; font-weight: 900; color: var(--primary-brown); margin-bottom: 0.4rem;">
-              #${idx + 1} ${isTrophyWinner ? "🏆" : "⭐"}
-            </div>
-            <h3 style="font-size: 1.15rem; font-weight: 800; color: var(--text-dark); margin-bottom: 4px;">${escapeHtml(stu.name)}</h3>
-            <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 8px;">حلقة: ${escapeHtml(circleName)}</p>
-            <div style="display: flex; justify-content: center; gap: 0.4rem;">
-              <span class="badge badge-active">حضور 4 أيام</span>
-              <span class="badge badge-active">ممتاز</span>
-              ${isTrophyWinner ? '<span class="badge" style="background:#6b21a8; color:#fff;">🏆 كأس التميز</span>' : ""}
+  const KNOWN_COMPANION_NAMES = [
+    "أبو بكر",
+    "عمر بن الخطاب",
+    "عثمان بن عفان",
+    "علي بن أبي طالب",
+    "أنس بن مالك",
+    "معاذ بن جبل",
+    "خالد بن الوليد",
+    "بلال بن رباح",
+    "سعد بن أبي وقاص",
+    "الزبير بن العوام",
+    "طلحة بن عبيدالله",
+    "عبدالرحمن بن عوف",
+    "أبو عبيدة",
+    "عبدالله بن عمر",
+    "عبدالله بن مسعود",
+    "أبي بن كعب",
+    "معاوية بن أبي سفيان",
+    "سعيد بن زيد",
+  ];
+
+  // حلقات النساء غالباً بأسماء الصحابيات: «رضي الله عنها»
+  const KNOWN_FEMALE_COMPANION_NAMES = [
+    "خديجة",
+    "عائشة",
+    "فاطمة",
+    "أم سلمة",
+    "حفصة",
+    "أسماء",
+    "سمية",
+    "زينب",
+    "صفية",
+    "رقية",
+    "أم كلثوم",
+    "سودة",
+    "ميمونة",
+    "جويرية",
+    "أم حبيبة",
+    "نسيبة",
+    "أم عمارة",
+    "الخنساء",
+    "أم سليم",
+    "أم أيمن",
+  ];
+
+  const normalizeArabicAlef = (str) => String(str || "").replace(/[أإآ]/g, "ا");
+  const companionHonorific = (circleName) => {
+    const name = normalizeArabicAlef(circleName);
+    if (
+      KNOWN_FEMALE_COMPANION_NAMES.some((c) =>
+        name.includes(normalizeArabicAlef(c)),
+      )
+    )
+      return '<span class="honorific">رضي الله عنها</span>';
+    return KNOWN_COMPANION_NAMES.some((c) =>
+      name.includes(normalizeArabicAlef(c)),
+    )
+      ? '<span class="honorific">رضي الله عنه</span>'
+      : "";
+  };
+
+  const getHijriFullLabel = (dateObj) => {
+    try {
+      const parts = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", {
+        day: "numeric",
+        month: "numeric",
+        year: "numeric",
+      }).formatToParts(dateObj);
+      const day = parts.find((p) => p.type === "day")?.value || "";
+      const month = parts.find((p) => p.type === "month")?.value || "";
+      const year = parts.find((p) => p.type === "year")?.value || "";
+      const dayName = new Intl.DateTimeFormat("ar", {
+        weekday: "long",
+      }).format(dateObj);
+      if (window.HIJRI_SUPPORTED) return `يوم ${dayName} ${formatHijriDate(dateObj)}`;
+      return day && month && year
+        ? `يوم ${dayName} ${day} / ${month} / ${year}هـ`
+        : "";
+    } catch (e) {
+      return "";
+    }
+  };
+
+  const displayCurrentSlide = () => {
+    if (!grid) return;
+
+    if (window.screenCurrentSlide === "tamayuz") {
+      if (qualifyingStudents.length === 0) {
+        grid.innerHTML = `
+          <div class="empty-state-card" style="grid-column:1/-1; padding:3rem 1.5rem; text-align:center; background:#fff; border-radius:12px; border:2px dashed #d7ccc8;">
+            <h2 style="color:var(--primary-brown); font-size:1.8rem; font-weight:900; margin-bottom:0.6rem;">المتميزات في الحلقات 🌟</h2>
+            <p class="text-muted" style="font-size:1.1rem;">لا يوجد طالبات حققوا شروط التميز لهذا الأسبوع حتى الآن</p>
+          </div>
+        `;
+      } else {
+        const circleGroupsById = {};
+        qualifyingStudents.forEach((stu) => {
+          if (!circleGroupsById[stu.circleId]) {
+            const circle = (window.appStore?.circles || []).find(
+              (c) => c.id === stu.circleId,
+            );
+            circleGroupsById[stu.circleId] = {
+              circleId: stu.circleId,
+              circleName: circle ? circle.name : "جامع الهدى",
+              students: [],
+            };
+          }
+          circleGroupsById[stu.circleId].students.push(stu);
+        });
+
+        const circleGroups = (window.appStore?.circles || [])
+          .map((c) => circleGroupsById[c.id])
+          .filter(Boolean);
+
+        Object.keys(circleGroupsById).forEach((cid) => {
+          if (!circleGroups.some((g) => g.circleId === cid)) {
+            circleGroups.push(circleGroupsById[cid]);
+          }
+        });
+
+        const colsHtml = circleGroups
+          .map((group, gIdx) => {
+            const isTeal = gIdx % 2 === 0;
+            const barClass = isTeal ? "teal" : "brown";
+            const pillClass = isTeal ? "gray" : "tan";
+            const picked = group.students.filter((s) => firstPlaceIds.has(s.id));
+            const topStudents = picked.length ? picked : [group.students[0]];
+            const topIds = new Set(topStudents.map((s) => s.id));
+            const restHtml = group.students
+              .filter((stu) => !topIds.has(stu.id))
+              .map(
+                (stu) => `
+                  <div class="screen-pill ${pillClass}">${escapeHtml(shortenNameForScreen(stu.name))}</div>
+                `,
+              )
+              .join("");
+
+            const barsHtml = topStudents
+              .map((topStudent) => {
+                const isTrophyWinner = trophyStudentIds.has(topStudent.id);
+                return `<div class="screen-rank-bar ${barClass}${isTrophyWinner ? " trophy" : ""}">${isTrophyWinner ? "🏆 " : ""}${escapeHtml(shortenNameForScreen(topStudent.name))}</div>`;
+              })
+              .join("");
+            return `
+              <div class="screen-circle-col">
+                <div class="screen-circle-title">${escapeHtml(group.circleName)} ${companionHonorific(group.circleName)}</div>
+                ${barsHtml}
+                ${restHtml}
+              </div>
+            `;
+          })
+          .join("");
+
+        grid.innerHTML = `
+          <div class="screen-board">
+            <div class="screen-board-rail"></div>
+            <div class="screen-board-body">
+              <div class="screen-board-header">
+                <img src="report_logo_right.png" alt="شعار الدار" />
+                <div class="screen-board-title">
+                  <h2>المتميزات في الحلقات</h2>
+                  <p>الحضور كامل الاسبوع وحصول الطالبة على تقدير ممتاز على المنهج لكل الاسبوع</p>
+                  <p class="screen-board-period">${getTamayuzDisplayWeekLabel()}</p>
+                </div>
+                <img src="report_logo_left.png" alt="شعار الدار" />
+              </div>
+              <div class="screen-circle-cols tamayuz-cols" style="--tmz-cols: ${circleGroups.length <= 3 ? Math.max(1, circleGroups.length) : Math.ceil(circleGroups.length / 2)};">${colsHtml}</div>
+              <div class="screen-board-footer">
+                <span style="color: var(--primary-teal);">الشاشة الالكترونية للدار</span>
+                <span>إدارة دار المُهتدية النسائية</span>
+              </div>
             </div>
           </div>
         `;
-      });
-      grid.innerHTML = gridHtml;
+      }
+    } else if (window.screenCurrentSlide === "topcompleted") {
+      const todayTasmeeaTop = (window.appStore?.tasmeea || []).filter(
+        (t) => t.date === todayStr,
+      );
+
+      const buildTopCompletedPills = (
+        fieldName,
+        ratingFieldName,
+        orderFieldName,
+        pillClass,
+      ) => {
+        const rows = todayTasmeeaTop
+          .filter((t) => t[fieldName] && String(t[fieldName]).trim() !== "")
+          .filter((t) => String(t[ratingFieldName] || "").trim() !== "يعيد")
+          .sort(
+            (a, b) =>
+              (a[orderFieldName] || a.updatedAt || 0) -
+              (b[orderFieldName] || b.updatedAt || 0),
+          )
+          .slice(0, 15);
+
+        if (rows.length === 0) {
+          return `<div class="screen-pill ${pillClass}" style="opacity:0.6;">لا يوجد بعد</div>`;
+        }
+
+        return rows
+          .map((t, idx) => {
+            const student = (window.appStore?.students || []).find(
+              (s) => s.id === t.studentId,
+            );
+            return `<div class="screen-pill ${pillClass}"><span class="rank-num">${idx + 1}</span>${escapeHtml(shortenNameForScreen(student ? student.name : "—"))}</div>`;
+          })
+          .join("");
+      };
+
+      grid.innerHTML = `
+        <div class="screen-board">
+          <div class="screen-board-rail"></div>
+          <div class="screen-board-body">
+            <div class="screen-board-header">
+              <img src="report_logo_right.png" alt="شعار الدار" />
+              <div class="screen-board-title">
+                <h2>المنجزون أولاً</h2>
+                <p>المنجزون في حلقات الدرس والمراجعة والتلاوة أولاً</p>
+                <p class="screen-board-period">${getHijriFullLabel(now)}</p>
+              </div>
+              <img src="report_logo_left.png" alt="شعار الدار" />
+            </div>
+            <div class="screen-circle-cols" style="grid-template-columns: repeat(3, 1fr);">
+              <div class="screen-circle-col">
+                <div class="screen-circle-title">حلقة الدرس الجديد</div>
+                ${buildTopCompletedPills("hifzSurah", "hifzRating", "hifzOrderAt", "gray")}
+              </div>
+              <div class="screen-circle-col">
+                <div class="screen-circle-title">حلقة المراجعة</div>
+                ${buildTopCompletedPills("murajaaSurah", "murajaaRating", "murajaaOrderAt", "tan")}
+              </div>
+              <div class="screen-circle-col">
+                <div class="screen-circle-title">حلقة التلاوة</div>
+                ${buildTopCompletedPills("tilawaSurah", "tilawaRating", "tilawaOrderAt", "gray")}
+              </div>
+            </div>
+            <div class="screen-board-footer">
+              <span style="color: var(--primary-teal);">الشاشة الالكترونية للدار</span>
+              <span>إدارة دار المُهتدية النسائية</span>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      const isWorkday =
+        typeof isOfficialWorkday === "function"
+          ? isOfficialWorkday(todayStr)
+          : new Date(todayStr).getDay() >= 0 &&
+            new Date(todayStr).getDay() <= 3;
+
+      const activeStudents = (window.appStore?.students || []).filter(
+        (s) => s.status === "active",
+      );
+      const teachersCount = (window.appStore?.teachers || []).filter(
+        (t) => t.status === "active",
+      ).length;
+      const circlesCount = (window.appStore?.circles || []).length;
+      const todayAtt = (window.appStore?.attendance || []).filter(
+        (a) => a.date === todayStr,
+      );
+      const presentCount = todayAtt.filter(
+        (a) => a.status === "present" || a.status === "late",
+      ).length;
+
+      let absentCount = todayAtt.filter((a) => a.status === "absent").length;
+      if (isWorkday) {
+        absentCount = Math.max(0, activeStudents.length - presentCount);
+      }
+
+      const todayTasmeea = (window.appStore?.tasmeea || []).filter(
+        (t) => t.date === todayStr,
+      );
+      const recitedCount = new Set(
+        todayTasmeea
+          .filter((t) => t.hifzSurah || t.murajaaSurah || t.tilawaSurah)
+          .map((t) => t.studentId),
+      ).size;
+
+      const statTile = (tone, icon, label, value) => `
+        <div class="screen-stat-tile ${tone}">
+          <div class="screen-stat-icon">${icon}</div>
+          <div class="screen-stat-value">${value}</div>
+          <div class="screen-stat-label">${label}</div>
+        </div>
+      `;
+
+      grid.innerHTML = `
+        <div class="screen-board">
+          <div class="screen-board-rail"></div>
+          <div class="screen-board-body">
+            <div class="screen-board-header">
+              <img src="report_logo_right.png" alt="شعار الدار" />
+              <div class="screen-board-title">
+                <h2>إحصائيات اليوم</h2>
+                <p>متابعة الحضور والتسميع في حلقات الدار لهذا اليوم</p>
+                <p class="screen-board-period">${getHijriFullLabel(now)}</p>
+              </div>
+              <img src="report_logo_left.png" alt="شعار الدار" />
+            </div>
+            <div class="screen-stats-grid">
+              ${statTile("teal", "", "إجمالي الطالبات المسجلات", activeStudents.length)}
+              ${statTile("green", "🟢", "الحاضرات اليوم", presentCount)}
+              ${statTile("red", "🔴", "الغائبات اليوم", absentCount)}
+              ${statTile("brown", "📖", "سمّعن اليوم", recitedCount)}
+              ${statTile("teal", "", "عدد الحلقات", circlesCount)}
+              ${statTile("brown", "", "عدد المعلمات", teachersCount)}
+            </div>
+            <div class="screen-board-footer">
+              <span style="color: var(--primary-teal);">الشاشة الالكترونية للدار</span>
+              <span>إدارة دار المُهتدية النسائية</span>
+            </div>
+          </div>
+        </div>
+      `;
     }
+  };
+
+  const availableScreenSlides = ["stats", "topcompleted"];
+  if (qualifyingStudents.length > 0) availableScreenSlides.unshift("tamayuz");
+
+  if (!availableScreenSlides.includes(window.screenCurrentSlide)) {
+    window.screenCurrentSlide = availableScreenSlides[0];
   }
 
+  displayCurrentSlide();
+
+  if (window.screenFlipTimer) clearInterval(window.screenFlipTimer);
+  if (availableScreenSlides.length > 1) {
+    window.screenFlipTimer = setInterval(() => {
+      const curIdx = availableScreenSlides.indexOf(window.screenCurrentSlide);
+      const nextIdx = (curIdx + 1) % availableScreenSlides.length;
+      window.screenCurrentSlide = availableScreenSlides[nextIdx];
+      // وصلت تغييرات جديدة (استماع حساب الشاشة): تُعرض الشريحة التالية ببيانات محدَّثة
+      if (window.__screenDataDirty) {
+        window.__screenDataDirty = false;
+        renderScreenView();
+        return;
+      }
+      displayCurrentSlide();
+    }, 15000);
+  }
+
+  // المؤقت يُنشأ مرة واحدة (لا يُعاد ضبطه مع كل إعادة رسم للشاشة، وإلا لا يحين موعده أبداً
+  // إذا كانت التغييرات تصل باستمرار)
+  if (!window.screenDataRefreshTimer) {
+    window.screenDataRefreshTimer = setInterval(async () => {
+      const isScreenAccount =
+        window.currentUser && window.currentUser.role === window.ROLES.SCREEN;
+      const screenViewActive = document
+        .getElementById("view-screen")
+        ?.classList.contains("active");
+      // المديرة غادر صفحة الشاشة: لا داعي لمزامنة دورية بعد الآن
+      if (!isScreenAccount && !screenViewActive) {
+        clearInterval(window.screenDataRefreshTimer);
+        window.screenDataRefreshTimer = null;
+        return;
+      }
+      if (
+        isScreenAccount &&
+        typeof isScreenLiveSyncActive === "function" &&
+        isScreenLiveSyncActive()
+      ) {
+        // حساب الشاشة يستمع للتغييرات أصلاً (بلا قراءات عند عدم وجود تغيير)؛ المزامنة هنا
+        // فقط عند حلول المزامنة الكاملة الأسبوعية
+        if (typeof isFullCloudSyncDue === "function" && isFullCloudSyncDue()) {
+          await syncAndPurgeDataFromCloud();
+          if (typeof startScreenLiveSync === "function") startScreenLiveSync();
+        }
+      } else if (typeof syncAndPurgeDataFromCloud === "function") {
+        await syncAndPurgeDataFromCloud();
+      }
+      renderScreenView();
+    }, 300000);
+  }
+
+  if (!window.screenCurrentDateStr) {
+    window.screenCurrentDateStr = new Date().toISOString().split("T")[0];
+  }
+  if (window.screenDayChangeTimer) clearInterval(window.screenDayChangeTimer);
+  window.screenDayChangeTimer = setInterval(() => {
+    const nowStr = new Date().toISOString().split("T")[0];
+    if (nowStr !== window.screenCurrentDateStr) {
+      window.screenCurrentDateStr = nowStr;
+      renderScreenView();
+    }
+  }, 30000);
+
   if (tbody) {
-    if (students.length === 0) {
+    if (qualifyingStudents.length === 0) {
       tbody.innerHTML =
-        '<tr><td colspan="6" class="text-center text-muted p-3">لا توجد طالبات متميزات حالياً للترتيب</td></tr>';
+        '<tr><td colspan="7" class="text-center text-muted p-3">لا يوجد طالبات متميزات حالياً للترتيب</td></tr>';
     } else {
       let tbodyHtml = "";
-      students.forEach((stu, idx) => {
+      qualifyingStudents.forEach((stu, idx) => {
         const circle = (window.appStore?.circles || []).find(
           (c) => c.id === stu.circleId,
         );
         const circleName = circle ? circle.name : "جامع الهدى";
         const isTrophyWinner = trophyStudentIds.has(stu.id);
-        // الكأس متاح فقط لطالبة "الأولى" في حلقتها - بقية طالبات الحلقة لا
-        // يظهر لهن مربع اختيار
         const isTrophyEligible = circleLeaderIds.has(stu.id);
+        const isFirstPlace = firstPlaceIds.has(stu.id);
 
         tbodyHtml += `
           <tr>
             <td style="text-align: center; font-weight: 800;">${idx + 1} ${isTrophyWinner ? "🏆" : ""}</td>
             <td style="text-align: center;">
+              <input type="checkbox" title="مركز أول في حلقته على الشاشة (هذا الأسبوع)" ${isFirstPlace ? "checked" : ""} onchange="toggleFirstPlaceStudent('${stu.id}')" style="width: 18px; height: 18px; cursor: pointer;">
+            </td>
+            <td style="text-align: center;">
               ${
                 isTrophyEligible
-                  ? `<input type="checkbox" title="منح الكأس لهذه الطالبة" ${isTrophyWinner ? "checked" : ""} onchange="setTrophyStudent('${stu.id}')" style="width: 18px; height: 18px; cursor: pointer;">`
-                  : `<span class="text-muted" style="font-size:0.8rem;" title="الكأس متاح فقط لأول طالبة في كل حلقة">—</span>`
+                  ? `<input type="checkbox" title="منح الكأس لهذا الطالبة" ${isTrophyWinner ? "checked" : ""} onchange="setTrophyStudent('${stu.id}')" style="width: 18px; height: 18px; cursor: pointer;">`
+                  : `<span class="text-muted" style="font-size:0.8rem;" title="الكأس متاح فقط لصاحب المركز الأول في كل حلقة">—</span>`
               }
             </td>
             <td style="font-weight: 700;">${escapeHtml(stu.name)}</td>
             <td>${escapeHtml(circleName)}</td>
             <td><span class="badge badge-active">متميزة (حضور 100% وممتاز)</span></td>
             <td style="text-align: center;">
-              <button class="btn btn-outline-brown btn-sm" onclick="moveScreenStudentUp(${idx})" ${idx === 0 ? "disabled" : ""}>⬆️ للأعلى</button>
-              <button class="btn btn-outline-brown btn-sm" onclick="moveScreenStudentDown(${idx})" ${idx === students.length - 1 ? "disabled" : ""}>⬇️ للأسفل</button>
+              <button class="btn btn-outline-brown btn-sm" onclick="moveScreenStudentUp(${idx})" ${idx === 0 ? "disabled" : ""}>للأعلى</button>
+              <button class="btn btn-outline-brown btn-sm" onclick="moveScreenStudentDown(${idx})" ${idx === qualifyingStudents.length - 1 ? "disabled" : ""}>للأسفل</button>
             </td>
           </tr>
         `;
@@ -3496,7 +5047,7 @@ window.renderScreenView = function () {
 };
 
 window.moveScreenStudentUp = function (index) {
-  const students = getQualifyingTamayuzStudents("current");
+  const students = getQualifyingTamayuzStudents("screen_cycle");
   if (index <= 0 || index >= students.length) return;
 
   const currentIds = students.map((s) => s.id);
@@ -3512,7 +5063,7 @@ window.moveScreenStudentUp = function (index) {
 };
 
 window.moveScreenStudentDown = function (index) {
-  const students = getQualifyingTamayuzStudents("current");
+  const students = getQualifyingTamayuzStudents("screen_cycle");
   if (index < 0 || index >= students.length - 1) return;
 
   const currentIds = students.map((s) => s.id);
@@ -3530,15 +5081,91 @@ window.moveScreenStudentDown = function (index) {
 window.resetScreenStudentOrder = function () {
   window.appStore.screenOrder = [];
   if (typeof saveToCloud === "function")
-    saveToCloud("screenOrder", "current_order", { order: [] });
+    saveToCloud("screenOrder", "current_order", {
+      order: [],
+      trophyStudentIds: [...(window.appStore.trophyStudentIds || [])],
+    });
   if (typeof saveLocalStore === "function") saveLocalStore();
   renderScreenView();
   alert("✅ تمت إعادة الترتيب التلقائي بنجاح!");
 };
 
-// ==========================================================================
-// 10. طلبات التسجيل وإعدادات الدار والخريطة التفاعلية
-// ==========================================================================
+window.setTrophyStudent = function (studentId) {
+  const current = new Set(window.appStore.trophyStudentIds || []);
+  if (current.has(studentId)) {
+    current.delete(studentId);
+  } else {
+    current.add(studentId);
+  }
+  const newTrophyIds = Array.from(current);
+  window.appStore.trophyStudentIds = newTrophyIds;
+
+  if (typeof saveToCloud === "function") {
+    saveToCloud("screenOrder", "current_order", {
+      order: [...(window.appStore.screenOrder || [])],
+      trophyStudentIds: newTrophyIds,
+    });
+  }
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderScreenView();
+};
+
+// تحديد/إلغاء "المركز الأول" لطالبة في حلقته لأسبوع الشاشة الحالي. يُرسل أسبوع الشاشة الحالي
+// فقط (كل حلقاته)، فلا تُمس اختيارات الأسابيع السابقة المحفوظة
+window.toggleFirstPlaceStudent = function (studentId) {
+  if (!window.currentUser || window.currentUser.role !== window.ROLES.ADMIN)
+    return;
+  const stu = (window.appStore?.students || []).find(
+    (s) => String(s.id) === String(studentId),
+  );
+  const weekKey = getScreenTamayuzWeekKey();
+  if (!stu || !weekKey) return;
+  const circleKey = firstPlaceCircleKey(stu.circleId);
+  const byWeek = window.appStore.firstPlaceByWeek;
+  if (!byWeek || typeof byWeek !== "object" || Array.isArray(byWeek))
+    window.appStore.firstPlaceByWeek = {};
+  const week = { ...(window.appStore.firstPlaceByWeek[weekKey] || {}) };
+  const ids = new Set((week[circleKey] || []).map(String));
+  if (ids.has(String(studentId))) ids.delete(String(studentId));
+  else ids.add(String(studentId));
+  week[circleKey] = Array.from(ids);
+  window.appStore.firstPlaceByWeek[weekKey] = week;
+
+  if (typeof saveToCloud === "function") {
+    saveToCloud("screenOrder", "current_order", {
+      firstPlaceByWeek: { [weekKey]: week },
+    });
+  }
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderScreenView();
+};
+
+window.getCurrentLocationCoords = function () {
+  if (!navigator.geolocation) {
+    alert("⚠️ جهازكِ لا يدعم خاصية تحديد الموقع الجغرافي GPS.");
+    return;
+  }
+
+  const input = document.getElementById("set-org-location");
+  alert("📡 جاري تحديد موقعكِ الحالي...");
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const lat = pos.coords.latitude.toFixed(6);
+      const lng = pos.coords.longitude.toFixed(6);
+      if (input) input.value = `${lat}, ${lng}`;
+      alert(`✅ تم تحديد موقعكِ الحالي: ${lat}, ${lng}`);
+    },
+    () => {
+      alert(
+        "❌ تعذر التقاط موقعكِ الجغرافي. يرجى تفعيل الـ GPS وإعطاء الإذن للمتصفح.",
+      );
+    },
+    { enableHighAccuracy: true, timeout: 10000 },
+  );
+};
+
+// الخريطة التفاعلية
 window.openMapPickerModal = function () {
   const currentLoc = (
     document.getElementById("set-org-location")?.value || ""
@@ -3582,7 +5209,7 @@ function initOrUpdateMapPicker(lat, lng, radius) {
     <div class="modern-leaflet-pin-wrapper">
       <div class="pin-pulse"></div>
       <div class="pin-head">
-        <span class="pin-symbol">🕌</span>
+        <span class="pin-symbol"></span>
       </div>
       <div class="pin-tip"></div>
     </div>
@@ -3637,7 +5264,7 @@ function initOrUpdateMapPicker(lat, lng, radius) {
 
     window.mapPickerMarker.bindPopup(`
       <div style="font-family: 'Tajawal', sans-serif; text-align: center; padding: 4px;">
-        <strong style="color: #6b21a8; font-size: 14px;">📍 موقع دار المُهتدية النسائية (جامع الهدى)</strong><br>
+        <strong style="color: #6b21a8; font-size: 14px;">موقع جامع الهدى / الدار</strong><br>
         <span style="font-size: 12px; color: #555;">اسحبي المؤشر لضبط المركز بدقة</span>
       </div>
     `);
@@ -3691,7 +5318,7 @@ window.searchMapLocationQuery = function () {
   const searchInput = document.getElementById("map-search-query-input");
   const query = searchInput?.value.trim();
   if (!query) {
-    alert("يرجى كتابة اسم الحي، الشارع، أو المعلم للبحث.");
+    alert("يرجى كتابة اسم الحي، الشارع، أو المعلمة للبحث.");
     return;
   }
 
@@ -3733,8 +5360,64 @@ window.confirmMapPickerLocation = function () {
 
   closeModal("modal-map-picker");
   alert(
-    `✅ تم تحديد موقع ونطاق الدار بنجاح:\nالإحداثيات: ${coords}\nنصف قطر التحضير: ${radius} متراً`,
+    `✅ تم تحديد موقع ونطاق المسجد بنجاح:\nالإحداثيات: ${coords}\nنصف قطر التحضير: ${radius} متراً`,
   );
+};
+
+const APP_THEME_LABELS = {
+  classic: "البنفسجي الكلاسيكي",
+  islamic: "إسلامي راقٍ",
+  modern: "عصري نظيف",
+  heritage: "دافئ تراثي",
+  night: "ليلي داكن",
+  sky: "أزرق سماوي هادئ",
+  olive: "أخضر زيتوني طبيعي",
+  burgundy: "عنابي فاخر",
+};
+
+window.renderThemePicker = function () {
+  const selected = window.previewAppThemeValue || window.savedAppTheme || window.DEFAULT_APP_THEME;
+  document
+    .querySelectorAll('input[name="app-theme-choice"]')
+    .forEach((r) => (r.checked = r.value === selected));
+
+  const status = document.getElementById("app-theme-status");
+  if (status) {
+    const savedLabel = APP_THEME_LABELS[window.savedAppTheme] || APP_THEME_LABELS.classic;
+    status.textContent = window.previewAppThemeValue
+      ? `معاينة على جهازكِ فقط — المطبَّقة للجميع الآن: ${savedLabel}`
+      : `المطبَّقة للجميع الآن: ${savedLabel}`;
+  }
+};
+
+// معاينة محلية فقط (لا تُحفظ ولا تصل لغير هذا الجهاز) حتى يضغط المديرة "حفظ"
+window.previewAppTheme = function (theme) {
+  window.previewAppThemeValue =
+    theme === (window.savedAppTheme || window.DEFAULT_APP_THEME) ? null : theme;
+  applyAppTheme(theme, false);
+  renderThemePicker();
+};
+
+window.saveAppTheme = async function () {
+  const user = window.currentUser;
+  if (!user || user.role !== "admin") {
+    alert("⚠️ تغيير هوية المنصة متاح لمديرة الدار فقط.");
+    return;
+  }
+  const chosen =
+    document.querySelector('input[name="app-theme-choice"]:checked')?.value ||
+    window.DEFAULT_APP_THEME;
+
+  const ok = await saveToCloud("meta", "appTheme", {
+    theme: chosen,
+    updatedBy: user.name || "المديرة",
+  });
+  if (ok === false) return;
+
+  window.previewAppThemeValue = null;
+  applyAppTheme(chosen);
+  renderThemePicker();
+  alert(`✅ تم حفظ الهوية (${APP_THEME_LABELS[chosen]}) وتطبيقها على جميع المستخدمين.`);
 };
 
 window.handleSaveOrgSettings = function (e) {
@@ -3757,7 +5440,9 @@ window.handleSaveOrgSettings = function (e) {
     document.getElementById("set-header-font-size")?.value || "13px";
   const logoNew =
     (document.getElementById("set-org-logo-new")?.value || "").trim() ||
-    "logo222.png.jpeg";
+    "logo12.jpeg";
+  const logoOld =
+    (document.getElementById("set-org-logo-old")?.value || "").trim();
 
   const newSettings = {
     orgName: orgName || "دار المُهتدية النسائية",
@@ -3767,13 +5452,14 @@ window.handleSaveOrgSettings = function (e) {
     radius: radius,
     headerFontSize: fontSize,
     logoNew: logoNew,
-    logoOld: "",
-    logoLogin: "logo333.png.jpeg",
+    logoOld: logoOld,
+    logoLogin: "logo111.png",
   };
 
   window.appStore.settings = newSettings;
-  if (typeof saveToCloud === "function")
+  if (typeof saveToCloud === "function") {
     saveToCloud("settings", "main_settings", newSettings);
+  }
   if (typeof saveLocalStore === "function") saveLocalStore();
 
   alert("✅ تم حفظ وتحديث إعدادات وهوية الدار ونطاق التحضير بنجاح!");
@@ -3799,12 +5485,12 @@ window.renderPendingRequestsTable = function () {
     html += `
       <tr>
         <td style="font-weight: 700;">${escapeHtml(stu.name)}</td>
-        <td>${stu.nationalId || "—"}</td>
-        <td>${stu.hifzAmount || "—"}</td>
-        <td>${stu.parentName || "—"}</td>
-        <td>${stu.parentRelation || "—"}</td>
-        <td style="color: var(--primary-brown); font-weight: 700;">${stu.parentPhone || "—"}</td>
-        <td>${stu.residence || "—"}</td>
+        <td>${escapeHtml(stu.nationalId) || "—"}</td>
+        <td>${escapeHtml(stu.hifzAmount) || "—"}</td>
+        <td>${escapeHtml(stu.parentName) || "—"}</td>
+        <td>${escapeHtml(stu.parentRelation) || "—"}</td>
+        <td style="color: var(--primary-brown); font-weight: 700;">${escapeHtml(stu.parentPhone) || "—"}</td>
+        <td>${escapeHtml(stu.residence) || "—"}</td>
         <td>
           <div style="display: flex; gap: 0.35rem;">
             <button class="btn btn-success btn-sm" onclick="approveStudentRequest('${stu.id}')">قبول</button>
@@ -3898,7 +5584,18 @@ window.handleSelfRegistration = function (e) {
     document.getElementById("reg-residence")?.value || ""
   ).trim();
 
-  let parentRelation = "أم";
+  // استمارة عامة بلا دخول: لا تُقبل رموز الصفحات ولا النصوص الطويلة جداً
+  const regTexts = [name, nationalId, hifzAmount, parentName, parentPhone, residence];
+  if (regTexts.some((v) => /[<>"'`]/.test(v))) {
+    alert("⚠️ يرجى عدم استخدام الرموز < > \" ' ` في خانات الاستمارة.");
+    return false;
+  }
+  if (regTexts.some((v) => v.length > 120)) {
+    alert("⚠️ أحد الحقول أطول من المسموح، يرجى الاختصار.");
+    return false;
+  }
+
+  let parentRelation = "أب";
   const relRadio = document.querySelector(
     'input[name="reg_parent_relation"]:checked',
   );
@@ -3936,17 +5633,104 @@ window.handleSelfRegistration = function (e) {
   closeModal("modal-self-register");
   e.target?.reset();
   alert("✅ تم إرسال طلب الالتحاق بنجاح! سيتم مراجعته من قبل إدارة الدار.");
+
+  if (typeof window.sendAdminPushNotification === "function") {
+    window.sendAdminPushNotification(
+      "📥 طلب التحاق جديد",
+      `تقدّم الطالبة (${name}) بطلب التحاق جديد بالدار.`,
+    );
+  }
 };
 
-// ==========================================================================
-// 11. إدارة إرسال الإشعارات والرسائل الموحدة
-// ==========================================================================
+window.renderNotificationsView = function () {
+  const notifContainer = document.getElementById(
+    "unified-notifications-container",
+  );
+  if (notifContainer) {
+    const user = window.currentUser;
+    const isTeacherViewer = user && user.role === "teacher";
+
+    let allNotifs = window.appStore?.notifications || [];
+
+    if (user && user.role === "student") {
+      const stu =
+        (window.appStore?.students || []).find((s) => s.id === user.id) || user;
+      allNotifs = allNotifs.filter(
+        (n) =>
+          typeof isNotificationForStudent === "function" &&
+          isNotificationForStudent(n, stu),
+      );
+    }
+
+    if (isTeacherViewer) {
+      const teacherObj = (window.appStore?.teachers || []).find(
+        (t) =>
+          t.userId === user.id ||
+          t.id === user.teacherId ||
+          t.id === user.id ||
+          t.phone === user.phone,
+      );
+      const teacherId = teacherObj ? teacherObj.id : user.teacherId || user.id;
+      const teacherName = teacherObj ? teacherObj.name : user.name;
+      const teacherPhone = teacherObj ? teacherObj.phone : user.phone;
+
+      allNotifs = allNotifs.filter((n) => {
+        const isFromAdmin =
+          n.senderRole === "admin" || n.sender === "إدارة الدار";
+        if (!isFromAdmin) return false;
+
+        const rec = String(n.recipient || "").trim();
+        if (rec === "all" || rec === "teachers") return true;
+        if (rec === "specific_teacher") {
+          const tId = String(n.targetId || "").trim();
+          if (!tId) return false;
+          if (tId === String(teacherId) || tId === String(teacherPhone))
+            return true;
+          if (n.targetName && teacherName && n.targetName === teacherName)
+            return true;
+        }
+        return false;
+      });
+    }
+
+    if (allNotifs.length === 0) {
+      notifContainer.innerHTML = `<div class="empty-state-card p-3"><p class="text-muted">لا توجد إشعارات جديدة حالياً</p></div>`;
+    } else {
+      notifContainer.innerHTML = allNotifs
+        .map(
+          (n) => `
+          <div class="notification-item-card mb-2 p-3" style="background: #fafcfb; border: 1px solid var(--border-color); border-radius: 8px;">
+            <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 4px;">${escapeHtml(n.title)}</h4>
+            <p class="text-muted" style="font-size: 0.9rem; margin-bottom: 6px;">${escapeHtml(n.body)}</p>
+            <div class="flex-between" style="font-size: 0.75rem; color: #888;">
+              <span>من: ${escapeHtml(n.sender) || "الإدارة"}</span>
+              <span>${escapeHtml(n.createdAt ? formatHijriDate(n.createdAt) : formatHijriInText(n.date || ""))}</span>
+            </div>
+          </div>
+        `,
+        )
+        .join("");
+    }
+  }
+
+  if (typeof renderTeacherNotesTable === "function") {
+    renderTeacherNotesTable();
+  }
+};
+
 window.openModalSendUnifiedMessage = function () {
   const recipientSelect = document.getElementById("msg-target-recipient");
   if (recipientSelect) {
     recipientSelect.value = "all";
     handleRecipientTypeChange(recipientSelect);
   }
+
+  const isTeacherSender =
+    window.currentUser && window.currentUser.role === "teacher";
+  const teacherNote = document.getElementById("msg-teacher-target-note");
+  if (teacherNote)
+    teacherNote.style.display = isTeacherSender ? "block" : "none";
+
   const titleEl = document.getElementById("msg-title");
   const bodyEl = document.getElementById("msg-body");
   if (titleEl) titleEl.value = "";
@@ -3970,7 +5754,7 @@ window.handleRecipientTypeChange = function (selectEl) {
 
     let opts = '<option value="">— اختاري المعلمة —</option>';
     (window.appStore?.teachers || []).forEach((t) => {
-      opts += `<option value="${t.id}" data-name="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`;
+      opts += `<option value="${t.id}" data-name="${t.name}">${t.name}</option>`;
     });
     specificSelect.innerHTML = opts;
   } else if (type === "specific_student") {
@@ -3982,7 +5766,7 @@ window.handleRecipientTypeChange = function (selectEl) {
     (window.appStore?.students || [])
       .filter((s) => s.status === "active")
       .forEach((s) => {
-        opts += `<option value="${s.id}" data-name="${escapeHtml(s.name)}">${escapeHtml(s.name)} (${getCircleName(s.circleId)})</option>`;
+        opts += `<option value="${escapeHtml(s.id)}" data-name="${escapeHtml(s.name)}">${escapeHtml(s.name)} (${escapeHtml(getCircleName(s.circleId))})</option>`;
       });
     specificSelect.innerHTML = opts;
   } else {
@@ -3995,14 +5779,26 @@ window.handleRecipientTypeChange = function (selectEl) {
 window.handleSendUnifiedMessage = function (e) {
   if (e && e.preventDefault) e.preventDefault();
 
-  const recipient =
+  const currentUser = window.currentUser || {
+    name: "إدارة الدار",
+    role: "admin",
+  };
+  const isTeacherSender = currentUser.role === "teacher";
+
+  let recipient =
     document.getElementById("msg-target-recipient")?.value || "all";
   const specificSelect = document.getElementById("msg-specific-select");
-  const targetId = specificSelect?.value || "";
+  let targetId = specificSelect?.value || "";
   const selectedOption = specificSelect?.options[specificSelect.selectedIndex];
-  const targetName = selectedOption
+  let targetName = selectedOption
     ? selectedOption.getAttribute("data-name") || ""
     : "";
+
+  if (isTeacherSender) {
+    recipient = "admin";
+    targetId = "";
+    targetName = "";
+  }
 
   const title = (document.getElementById("msg-title")?.value || "").trim();
   const body = (document.getElementById("msg-body")?.value || "").trim();
@@ -4016,14 +5812,10 @@ window.handleSendUnifiedMessage = function (e) {
     (recipient === "specific_student" || recipient === "specific_teacher") &&
     !targetId
   ) {
-    alert("يرجى تحديد الشخص المستهدف بالإشعار.");
+    alert("يرجى تحديد الشخص المستهدفة بالإشعار.");
     return;
   }
 
-  const currentUser = window.currentUser || {
-    name: "إدارة الدار",
-    role: "admin",
-  };
   const senderName =
     currentUser.role === "admin"
       ? "إدارة الدار"
@@ -4037,6 +5829,7 @@ window.handleSendUnifiedMessage = function (e) {
     targetId: targetId,
     targetName: targetName,
     sender: senderName,
+    senderRole: currentUser.role,
     date: new Date().toLocaleDateString("ar-SA"),
     createdAt: Date.now(),
   };
@@ -4051,8 +5844,34 @@ window.handleSendUnifiedMessage = function (e) {
 
   closeModal("modal-send-unified-msg");
   e.target?.reset();
-  alert("✅ تم إرسال الإشعار بنجاح لجميع المستهدفين!");
+  alert(
+    isTeacherSender
+      ? "✅ تم إرسال ملاحظتك إلى إدارة الدار بنجاح!"
+      : "✅ تم إرسال الإشعار بنجاح لجميع المستهدفين!",
+  );
   if (typeof renderNotificationsView === "function") renderNotificationsView();
+
+  if (
+    isTeacherSender &&
+    typeof window.sendAdminPushNotification === "function"
+  ) {
+    window.sendAdminPushNotification(
+      `💬 رسالة من المعلمة ${currentUser.name}`,
+      `${title}: ${body}`,
+    );
+  }
+
+  if (
+    currentUser.role === "teacher" &&
+    typeof window.logTeacherActivity === "function"
+  ) {
+    window.logTeacherActivity(
+      "إرسال إشعار",
+      `إشعار: ${title}`,
+      currentUser.name,
+      "—",
+    );
+  }
 };
 
 function getCircleName(circleId) {
@@ -4062,42 +5881,25 @@ function getCircleName(circleId) {
 
 // ==========================================================================
 // القسم المالي: التقارير المالية (إيرادات/مصروفات) + مسير الرواتب
-// الصلاحيات: المديرة تُعدّل الإيرادات والمصروفات. المعلمة المعيَّنة "مسؤولة مالية" (isFinance)
-// ترى الإيرادات/المصروفات بدون تعديل.
-// مسير الرواتب (بقرار الإدارة العامة): تطّلع عليه المديرة فقط دون تعديل، ولا تراه أي معلمة.
-// تعديله يكون من برنامج الرجال (المدير والمعلم المالي هناك عبر زر "مسير النساء")
 // ==========================================================================
 
 function isFinanceAdminUser() {
-  return Boolean(
-    window.currentUser && window.currentUser.role === window.ROLES.ADMIN,
+  const user = window.currentUser;
+  if (!user) return false;
+  return (
+    user.role === "admin" || user.role === "director" || Boolean(user.isAdmin)
   );
 }
 
 function isFinanceTeacherUser() {
   const user = window.currentUser;
-  if (!user || user.role !== window.ROLES.TEACHER) return false;
+  if (!user || user.role !== "teacher") return false;
   if (user.isFinance === true) return true;
   const teacherId = user.teacherId || user.id;
   if (window.appStore?.settings?.financialTeacherId === teacherId) return true;
   return (window.appStore?.teachers || []).some(
-    (t) =>
-      (t.id === teacherId || t.userId === user.id) && t.isFinance === true,
+    (t) => (t.id === teacherId || t.userId === user.id) && t.isFinance === true,
   );
-}
-
-// تبويب المسير يظهر للمديرة فقط
-function applyPayrollTabVisibility() {
-  const btnPayroll = document.getElementById("tab-btn-finance-payroll");
-  const isAdmin = isFinanceAdminUser();
-  if (btnPayroll) btnPayroll.style.display = isAdmin ? "" : "none";
-  if (!isAdmin) {
-    const boxPayroll = document.getElementById("box-finance-payroll");
-    const tbody = document.getElementById("payroll-tbody");
-    if (tbody) tbody.innerHTML = "";
-    if (boxPayroll && boxPayroll.style.display === "block")
-      switchFinanceSubTab("reports");
-  }
 }
 
 window.switchFinanceSubTab = function (tab) {
@@ -4133,6 +5935,20 @@ window.switchFinanceSubTab = function (tab) {
     renderFinanceReports();
   }
 };
+
+// تبويب المسير يظهر للمديرة فقط (اطلاعاً)، ولا يظهر لأي معلمة ولو كانت مسؤولة المالية
+function applyPayrollTabVisibility() {
+  const btnPayroll = document.getElementById("tab-btn-finance-payroll");
+  const isAdmin = isFinanceAdminUser();
+  if (btnPayroll) btnPayroll.style.display = isAdmin ? "" : "none";
+  if (!isAdmin) {
+    const boxPayroll = document.getElementById("box-finance-payroll");
+    const tbody = document.getElementById("payroll-tbody");
+    if (tbody) tbody.innerHTML = "";
+    if (boxPayroll && boxPayroll.style.display === "block")
+      switchFinanceSubTab("reports");
+  }
+}
 
 window.renderFinanceReports = function () {
   applyPayrollTabVisibility();
@@ -4175,7 +5991,7 @@ window.renderFinanceReports = function () {
           .map(
             (r) => `
         <tr>
-          <td>${escapeHtml(r.date) || "—"}</td>
+          <td>${escapeHtml(formatHijriDate(r.date)) || "—"}</td>
           <td>${escapeHtml(r.source) || "—"}</td>
           <td style="color:#2e7d32; font-weight:800;">${fmt(parseFloat(r.amount) || 0)}</td>
           <td class="nav-admin-only">${isAdmin ? `<button class="btn btn-danger btn-sm" onclick="deleteFinanceRevenue('${r.id}')">حذف</button>` : ""}</td>
@@ -4191,7 +6007,7 @@ window.renderFinanceReports = function () {
           .map(
             (e) => `
         <tr>
-          <td>${escapeHtml(e.date) || "—"}</td>
+          <td>${escapeHtml(formatHijriDate(e.date)) || "—"}</td>
           <td>${escapeHtml(e.category) || "—"}</td>
           <td>${escapeHtml(e.notes) || "—"}</td>
           <td style="color:#c62828; font-weight:800;">${fmt(parseFloat(e.amount) || 0)}</td>
@@ -4301,7 +6117,7 @@ window.exportFinanceRevenuesExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "الإيرادات" });
   XLSX.writeFile(
     wb,
-    `سجل_الإيرادات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `سجل_الإيرادات_${hijriFileStamp()}.xlsx`,
   );
 };
 
@@ -4314,12 +6130,11 @@ window.exportFinanceExpensesExcel = function () {
   const wb = XLSX.utils.table_to_book(table, { sheet: "المصروفات" });
   XLSX.writeFile(
     wb,
-    `سجل_المصروفات_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `سجل_المصروفات_${hijriFileStamp()}.xlsx`,
   );
 };
 
-// ---- مسير الرواتب ----
-
+// مسير الرواتب في برنامج النساء: المعلمات فقط، للاطلاع للمديرة فقط (التعديل من برنامج الرجال)
 function getPayrollRecord(teacherId, month) {
   const id = `payroll_${teacherId}_${month}`;
   return (
@@ -4333,20 +6148,97 @@ function getPayrollRecord(teacherId, month) {
   );
 }
 
-// عدد أيام العمل الرسمية (أحد-أربعاء) خلال شهر ميلادي بصيغة YYYY-MM
-function countWorkdaysInMonth(month) {
+// علامة "يداوم 5 أيام" تُحفظ لكل شهر في سجل مسيره، وإن لم تُحدَّد لهذا الشهر تُؤخذ من آخر شهر
+// سابق حُدِّدت فيه (فتبقى ظاهرة ومنقولة دائماً)، وإلا فالأصل 4 أيام. تغييرها في شهر لا يغيّر
+// حسابات الأشهر السابقة
+function getPayrollFiveDays(teacherId, month, payrollList) {
+  const recs = (payrollList || window.appStore.payroll || []).filter(
+    (p) =>
+      p &&
+      p.teacherId === teacherId &&
+      typeof p.fiveDays === "boolean" &&
+      String(p.month || "") <= month,
+  );
+  if (recs.length === 0) return false;
+  recs.sort((a, b) => String(b.month).localeCompare(String(a.month)));
+  return recs[0].fiveDays;
+}
+
+// أيام الدوام: الأحد-الأربعاء لمن يداوم 4 أيام، والأحد-الخميس لمن يداوم 5. الجمعة والسبت
+// أيام إضافية للجميع. والخميس لمن يداوم 4 أيام لا يُحسب له شيء (لا دوام ولا إضافي)
+function payrollDayKind(dateStr, fiveDays) {
+  const day = new Date(dateStr + "T00:00:00").getDay();
+  if (day >= 0 && day <= 3) return "work";
+  if (day === 4) return fiveDays ? "work" : "none";
+  return "extra";
+}
+
+function payrollMonthDates(month) {
   const [y, m] = month.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
-  let count = 0;
+  const dates = [];
   for (let d = 1; d <= daysInMonth; d++) {
-    const dateStr = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    const isWorkday =
-      typeof isOfficialWorkday === "function"
-        ? isOfficialWorkday(dateStr)
-        : true;
-    if (isWorkday) count++;
+    dates.push(
+      `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+    );
   }
-  return count || 1;
+  return dates;
+}
+
+// حساب مسير شخص في شهر: أيام الدوام في الشهر كله، والحضور (المتأخر حاضرة) والاستئذان والغياب
+// في أيام دوامه، والأيام الإضافية (الجمعة والسبت). الغياب يُحسب حتى اليوم فقط (الأيام القادمة
+// ليست غياباً). الغياب والاستئذان لا يُدفع لهما
+function computePayrollRow(teacherId, month, rec, attendanceList, payrollList) {
+  const fiveDays = getPayrollFiveDays(teacherId, month, payrollList);
+  const dates = payrollMonthDates(month);
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  const statusByDate = new Map();
+  (attendanceList || window.appStore.teacherAttendance || []).forEach((a) => {
+    if (a && a.teacherId === teacherId && a.date && a.date.startsWith(month))
+      statusByDate.set(a.date, a.status);
+  });
+
+  let workdays = 0;
+  let present = 0;
+  let extra = 0;
+  let excused = 0;
+  let absent = 0;
+  dates.forEach((date) => {
+    const kind = payrollDayKind(date, fiveDays);
+    const st = statusByDate.get(date);
+    const attended = st === "present" || st === "late";
+    if (kind === "work") {
+      workdays++;
+      if (attended) present++;
+      else if (st === "excused") excused++;
+      else if (date <= todayStr) absent++;
+    } else if (kind === "extra" && attended) {
+      extra++;
+    }
+  });
+
+  const baseSalary = parseFloat(rec.baseSalary) || 0;
+  const bonus = parseFloat(rec.bonus) || 0;
+  // الخصم (بالريال، يدخله المديرة أو المعلمة المالي) يُطرح من الإجمالي، ولو صار الإجمالي سالباً
+  // يظهر سالباً كما هو
+  const deduction = Math.max(0, parseFloat(rec.deduction) || 0);
+  const dailyRate = workdays > 0 ? baseSalary / workdays : 0;
+  const total = dailyRate * (present + extra) + bonus - deduction;
+  return {
+    fiveDays,
+    workdays,
+    present,
+    extra,
+    excused,
+    absent,
+    baseSalary,
+    bonus,
+    deduction,
+    dailyRate,
+    total,
+  };
 }
 
 window.renderPayrollTable = function () {
@@ -4359,7 +6251,6 @@ window.renderPayrollTable = function () {
     monthInput.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   }
   const month = monthInput.value;
-  const workdaysInMonth = countWorkdaysInMonth(month);
 
   // المسير للمديرة اطلاعاً فقط، ولا يظهر لأي معلمة
   if (!isFinanceAdminUser()) {
@@ -4370,46 +6261,34 @@ window.renderPayrollTable = function () {
   const teachers = (window.appStore.teachers || []).filter(
     (t) => t.status !== "suspended",
   );
+
   const fmt = (n) =>
     (Math.round((n + Number.EPSILON) * 100) / 100).toLocaleString("ar-SA");
 
-  tbody.innerHTML = teachers
-    .map((t) => {
-      const rec = getPayrollRecord(t.id, month);
-      const attRecords = (window.appStore.teacherAttendance || []).filter(
-        (a) => a.teacherId === t.id && a.date && a.date.startsWith(month),
-      );
-      const presentDays = attRecords.filter(
-        (a) => a.status === "present" || a.status === "late",
-      ).length;
-      const excusedDays = attRecords.filter(
-        (a) => a.status === "excused",
-      ).length;
-      const absentDays = Math.max(
-        0,
-        workdaysInMonth - presentDays - excusedDays,
-      );
-
-      const baseSalary = parseFloat(rec.baseSalary) || 0;
-      const bonus = parseFloat(rec.bonus) || 0;
-      const dailyRate = workdaysInMonth > 0 ? baseSalary / workdaysInMonth : 0;
-      const deduction = dailyRate * absentDays;
-      const total = Math.max(0, baseSalary - deduction + bonus);
-
-      return `
+  tbody.innerHTML = teachers.length
+    ? teachers
+        .map((t) => {
+          const rec = getPayrollRecord(t.id, month);
+          const row = computePayrollRow(t.id, month, rec);
+          return `
       <tr>
-        <td style="font-weight:700; text-align:right;">${escapeHtml(t.name)}</td>
-        <td>${fmt(baseSalary)}</td>
-        <td>${fmt(dailyRate)}</td>
-        <td style="color:#2e7d32; font-weight:700;">${presentDays}</td>
-        <td style="color:#c62828; font-weight:700;">${absentDays}</td>
-        <td style="color:#1565c0; font-weight:700;">${excusedDays}</td>
-        <td>${fmt(bonus)}</td>
-        <td style="font-weight:900; color:var(--primary-brown);">${fmt(total)}</td>
+        <td style="font-weight:800; text-align:right;">${escapeHtml(t.name)}</td>
+        <td style="text-align:center; white-space:nowrap;">${row.fiveDays ? "5 أيام" : "4 أيام"}</td>
+        <td>${fmt(row.baseSalary)}</td>
+        <td style="font-weight:700;">${row.workdays}</td>
+        <td>${fmt(row.dailyRate)}</td>
+        <td style="color:#2e7d32; font-weight:700;">${row.present}</td>
+        <td style="color:#6a1b9a; font-weight:700;">${row.extra}</td>
+        <td style="color:#c62828; font-weight:700;">${row.absent}</td>
+        <td style="color:#1565c0; font-weight:700;">${row.excused}</td>
+        <td>${fmt(row.bonus)}</td>
+        <td style="color:#c62828; font-weight:700;">${fmt(row.deduction)}</td>
+        <td style="font-weight:900; color:${row.total < 0 ? "#c62828" : "var(--primary-brown)"};">${fmt(row.total)}</td>
       </tr>
     `;
-    })
-    .join("");
+        })
+        .join("")
+    : '<tr><td colspan="12" class="text-center text-muted p-3">لا توجد معلمات.</td></tr>';
 };
 
 window.savePayrollField = function () {
@@ -4418,15 +6297,1043 @@ window.savePayrollField = function () {
   renderPayrollTable();
 };
 
+// الخانات القابلة للتعديل (المكافأة الأساسية، الزيادة، الخصم) لا يقرأ Excel ما بداخلها، فتُستبدل
+// في نسخة مؤقتة من الجدول بقيمها نصاً حتى تظهر في الملف كبقية الأعمدة
+function tableCopyWithInputValues(table) {
+  const copy = table.cloneNode(true);
+  const liveInputs = table.querySelectorAll("input");
+  copy.querySelectorAll("input").forEach((inp, i) => {
+    const live = liveInputs[i];
+    if (inp.type === "checkbox") inp.remove();
+    else inp.replaceWith(document.createTextNode(live ? live.value : inp.value));
+  });
+  return copy;
+}
+
 window.exportPayrollExcel = function () {
   const table = document.getElementById("payroll-table");
   if (!table || typeof XLSX === "undefined") {
     alert("⚠️ لا توجد بيانات لتصديرها.");
     return;
   }
-  const wb = XLSX.utils.table_to_book(table, { sheet: "مسير الرواتب" });
+  const wb = XLSX.utils.table_to_book(tableCopyWithInputValues(table), {
+    sheet: "مسير الرواتب",
+  });
   XLSX.writeFile(
     wb,
-    `مسير_الرواتب_${new Date().toISOString().split("T")[0]}.xlsx`,
+    `مسير_الرواتب_${hijriFileStamp()}.xlsx`,
   );
+};
+
+// ==========================================================================
+// النسخة الاحتياطية الكاملة (للمديرة فقط، مرة كل أسبوعين): قراءة فقط من الخادم ثم تنزيل
+// ملف Excel واحد: أوراق مقروءة بالعربي لكل قسم + ورقة مخفية فيها نسخة مطابقة 100% لكل
+// مستند (تُستخدم لاحقاً للاسترجاع، لأن جداول Excel قد تغيّر بعض القيم مثل أصفار الجوال)
+// ==========================================================================
+const BACKUP_COLLECTIONS = [
+  "students",
+  "circles",
+  "teachers",
+  "users",
+  "tasmeea",
+  "tasmeeaKashf",
+  "attendance",
+  "attendanceHistory",
+  "teacherAttendance",
+  "teacherLogs",
+  "tests",
+  "notifications",
+  "messages",
+  "payroll",
+  "financeExpenses",
+  "financeRevenues",
+  "screenOrder",
+  "settings",
+  "meta",
+  "logs",
+];
+const BACKUP_MIN_INTERVAL_DAYS = 14;
+const BACKUP_STATUS_CACHE_KEY = "HALAQA3_LAST_BACKUP_INFO";
+const BACKUP_RESTORE_SHEET = "بيانات_الاسترجاع";
+const BACKUP_JSON_CHUNK = 30000;
+
+function backupFormatDateTime(ms) {
+  if (typeof ms !== "number" || !ms) return "";
+  if (typeof formatHijriDate === "function")
+    return formatHijriDate(ms, { withTime: true });
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// قيمة من Firestore إلى JSON مطابق (التواريخ من نوع Timestamp تُحفظ بصيغة {__ts})
+function backupPlainValue(v) {
+  if (v && typeof v.toMillis === "function") return { __ts: v.toMillis() };
+  if (Array.isArray(v)) return v.map(backupPlainValue);
+  if (v && typeof v === "object") {
+    const o = {};
+    Object.keys(v).forEach((k) => {
+      o[k] = backupPlainValue(v[k]);
+    });
+    return o;
+  }
+  return v;
+}
+
+function readLastBackupInfoCache() {
+  try {
+    return JSON.parse(localStorage.getItem(BACKUP_STATUS_CACHE_KEY) || "null");
+  } catch (e) {
+    return null;
+  }
+}
+
+function nextBackupAllowedAt(lastMs) {
+  return lastMs + BACKUP_MIN_INTERVAL_DAYS * 24 * 60 * 60 * 1000;
+}
+
+window.renderBackupStatus = function () {
+  const el = document.getElementById("backup-last-info");
+  if (!el) return;
+  const info = readLastBackupInfoCache();
+  if (!info || !info.lastMs) {
+    el.textContent = "";
+    return;
+  }
+  el.textContent = `آخر نسخة: ${backupFormatDateTime(info.lastMs)} — النسخة القادمة متاحة من: ${backupFormatDateTime(nextBackupAllowedAt(info.lastMs))}`;
+};
+
+// أوراق العرض المقروءة: [اسم الورقة، المجموعة، الأعمدة [العنوان، دالة القيمة]، ترتيب]
+function buildBackupReadableSheets(data) {
+  const byId = (col) => {
+    const m = new Map();
+    (data[col] || []).forEach((d) => m.set(String(d.id), d));
+    return m;
+  };
+  const students = byId("students");
+  const circles = byId("circles");
+  const teachers = byId("teachers");
+  const stuName = (id) => (students.get(String(id)) || {}).name || "";
+  const circleName = (id) => (circles.get(String(id)) || {}).name || "";
+  const teacherName = (id) => (teachers.get(String(id)) || {}).name || "";
+  const yesNo = (v) => (v === true ? "نعم" : v === false ? "لا" : "");
+  const attStatus = (v) =>
+    ({
+      present: "حاضرة",
+      absent: "غائبة",
+      late: "متأخرة",
+      excused: "مستأذنة",
+      "": "غير محدد",
+    })[v ?? ""] ??
+    v ??
+    "";
+  const recStatus = (v) =>
+    ({ active: "نشطة", archived: "مؤرشفة", suspended: "موقوفة", pending: "طلب التحاق", inactive: "غير نشطة" })[
+      v
+    ] ||
+    v ||
+    "";
+  const byWho = (v) =>
+    ({ admin: "المديرة", teacher: "المعلمة" })[v] || v || "";
+  const role = (v) =>
+    ({ admin: "مديرة", teacher: "معلمة", student: "طالبة", screen: "شاشة العرض" })[
+      v
+    ] ||
+    v ||
+    "";
+  const txt = (k) => (d) => (d[k] === undefined || d[k] === null ? "" : d[k]);
+  const hijriTxt = (k) => (d) =>
+    d[k] === undefined || d[k] === null || d[k] === ""
+      ? ""
+      : typeof formatHijriDate === "function"
+        ? formatHijriDate(d[k])
+        : d[k];
+  const byDateDesc = (a, b) =>
+    String(b.date || "").localeCompare(String(a.date || "")) ||
+    circleName(a.circleId).localeCompare(circleName(b.circleId), "ar") ||
+    stuName(a.studentId).localeCompare(stuName(b.studentId), "ar");
+
+  const studentCountByCircle = {};
+  (data.students || []).forEach((s) => {
+    [s.circleId, ...(Array.isArray(s.extraCircleIds) ? s.extraCircleIds : [])]
+      .filter(Boolean)
+      .forEach((cid) => {
+        studentCountByCircle[cid] = (studentCountByCircle[cid] || 0) + 1;
+      });
+  });
+
+  return [
+    [
+      "الطالبات",
+      "students",
+      [
+        ["الاسم", txt("name")],
+        ["رقم الهوية", txt("nationalId")],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        [
+          "حلقات إضافية",
+          (d) =>
+            (Array.isArray(d.extraCircleIds) ? d.extraCircleIds : [])
+              .map(circleName)
+              .filter(Boolean)
+              .join("، "),
+        ],
+        ["جوال الطالبة", txt("phone")],
+        ["ولي الأمر", txt("parentName")],
+        ["صلة القرابة", txt("parentRelation")],
+        ["جوال ولي الأمر", txt("parentPhone")],
+        ["العمر", txt("age")],
+        ["مقدار الحفظ", txt("hifzAmount")],
+        ["السكن", txt("residence")],
+        ["الحالة", (d) => recStatus(d.status)],
+        ["تاريخ الإضافة", (d) => backupFormatDateTime(d.createdAt)],
+        ["آخر دخول", (d) => formatHijriInText(d.lastLogin || "")],
+      ],
+      (a, b) =>
+        circleName(a.circleId).localeCompare(circleName(b.circleId), "ar") ||
+        String(a.name || "").localeCompare(String(b.name || ""), "ar"),
+    ],
+    [
+      "الحلقات",
+      "circles",
+      [
+        ["اسم الحلقة", txt("name")],
+        [
+          "المعلمات",
+          (d) =>
+            Array.from(
+              new Set([
+                ...(Array.isArray(d.teacherIds) ? d.teacherIds : []),
+                ...(d.teacherId ? [d.teacherId] : []),
+              ]),
+            )
+              .map(teacherName)
+              .filter(Boolean)
+              .join("، "),
+        ],
+        ["المسجد", txt("mosque")],
+        ["عدد الطالبات", (d) => studentCountByCircle[d.id] || 0],
+        ["الحالة", (d) => recStatus(d.status)],
+      ],
+      (a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"),
+    ],
+    [
+      "المعلمات",
+      "teachers",
+      [
+        ["الاسم", txt("name")],
+        ["الجوال", txt("phone")],
+        ["الحالة", (d) => recStatus(d.status)],
+        ["مسؤولة المالية", (d) => yesNo(d.isFinance)],
+        ["آخر دخول", (d) => formatHijriInText(d.lastLogin || "")],
+      ],
+      (a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"),
+    ],
+    [
+      "الحسابات",
+      "users",
+      [
+        ["الاسم", txt("name")],
+        ["اسم المستخدم", txt("username")],
+        ["الصلاحية", (d) => role(d.role)],
+        ["الحالة", (d) => recStatus(d.status)],
+        ["الجوال", txt("phone")],
+        ["آخر دخول", (d) => formatHijriInText(d.lastLogin || "")],
+      ],
+      (a, b) =>
+        role(a.role).localeCompare(role(b.role), "ar") ||
+        String(a.name || "").localeCompare(String(b.name || ""), "ar"),
+    ],
+    [
+      "التسميع",
+      "tasmeea",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["الطالبة", (d) => stuName(d.studentId)],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        ["الدرس الجديد", txt("hifzSurah")],
+        ["تقدير الدرس", txt("hifzRating")],
+        ["المراجعة", txt("murajaaSurah")],
+        ["تقدير المراجعة", txt("murajaaRating")],
+        ["التلاوة", txt("tilawaSurah")],
+        ["تقدير التلاوة", txt("tilawaRating")],
+        ["درس الغد", txt("nextHifz")],
+        ["مراجعة الغد", txt("nextMurajaa")],
+        ["تلاوة الغد", txt("nextTilawa")],
+        ["ملاحظة للطالبة", txt("studentNotes")],
+        ["ملاحظة للإدارة", txt("adminNotes")],
+        ["بواسطة", (d) => byWho(d.updatedBy)],
+      ],
+      byDateDesc,
+    ],
+    [
+      "التحضير",
+      "attendance",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["الطالبة", (d) => stuName(d.studentId)],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        ["الحالة", (d) => attStatus(d.status)],
+        ["ملاحظات", txt("notes")],
+        ["بواسطة", (d) => byWho(d.updatedBy)],
+      ],
+      byDateDesc,
+    ],
+    [
+      "سجل تعديل التحضير",
+      "attendanceHistory",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["الطالبة", (d) => stuName(d.studentId)],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        ["الحالة السابقة", (d) => attStatus(d.previousStatus)],
+        ["الملاحظة السابقة", txt("previousNotes")],
+        ["عدّلها", txt("changedByName")],
+        [
+          "وقت التعديل",
+          (d) =>
+            typeof d.savedAt === "number"
+              ? backupFormatDateTime(d.savedAt)
+              : d.savedAt || "",
+        ],
+      ],
+      byDateDesc,
+    ],
+    [
+      "تحضير المعلمات",
+      "teacherAttendance",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["المعلمة", (d) => d.teacherName || teacherName(d.teacherId)],
+        ["الحالة", (d) => attStatus(d.status)],
+        ["الوقت", txt("time")],
+        ["ملاحظات", txt("notes")],
+      ],
+      (a, b) =>
+        String(b.date || "").localeCompare(String(a.date || "")) ||
+        String(a.teacherName || "").localeCompare(
+          String(b.teacherName || ""),
+          "ar",
+        ),
+    ],
+    [
+      "الاختبارات",
+      "tests",
+      [
+        ["الطالبة", (d) => stuName(d.studentId)],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        ["المرحلية", txt("type")],
+        ["الدرجة", txt("score")],
+        ["التقدير", txt("rating")],
+        ["الجائزة", txt("prize")],
+        ["التاريخ", hijriTxt("date")],
+      ],
+      (a, b) =>
+        (typeof marhaliyaOrder === "function"
+          ? marhaliyaOrder(a.type) - marhaliyaOrder(b.type)
+          : 0) || stuName(a.studentId).localeCompare(stuName(b.studentId), "ar"),
+    ],
+    [
+      "كشف المرحليات",
+      "tasmeeaKashf",
+      [
+        ["الطالبة", (d) => stuName(d.studentId)],
+        ["الحلقة", (d) => circleName(d.circleId)],
+        ["المرحلية", txt("detail")],
+        ["عدد الصفحات الباقي", txt("remainingPages")],
+        ["ملاحظات", txt("notes")],
+        ["الصفحات الباقية سابقاً", txt("previousRemainingPages")],
+        ["الملاحظة السابقة", txt("previousNotes")],
+        ["آخر تعديل بواسطة", txt("updatedByName")],
+      ],
+      (a, b) =>
+        circleName(a.circleId).localeCompare(circleName(b.circleId), "ar") ||
+        stuName(a.studentId).localeCompare(stuName(b.studentId), "ar"),
+    ],
+    [
+      "سجل عمليات المعلمات",
+      "teacherLogs",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["الوقت", txt("time")],
+        ["المعلمة", txt("teacherName")],
+        ["الإجراء", txt("action")],
+        ["الحلقة", txt("circleName")],
+        ["التفاصيل", txt("details")],
+      ],
+      (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
+    ],
+    [
+      "الإشعارات",
+      "notifications",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["العنوان", txt("title")],
+        ["النص", txt("body")],
+        ["المرسل", txt("sender")],
+        ["المستلم", (d) => d.targetName || d.recipient || ""],
+      ],
+      (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+    ],
+    [
+      "الرواتب",
+      "payroll",
+      [
+        ["الشهر", txt("month")],
+        ["المعلمة", (d) => teacherName(d.teacherId)],
+        ["الراتب الأساسي", txt("baseSalary")],
+        ["المكافأة", txt("bonus")],
+        ["الخصم", txt("deduction")],
+      ],
+      (a, b) => String(b.month || "").localeCompare(String(a.month || "")),
+    ],
+    [
+      "الإيرادات",
+      "financeRevenues",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["المصدر", txt("source")],
+        ["المبلغ", txt("amount")],
+        ["بواسطة", txt("createdBy")],
+      ],
+      (a, b) => String(b.date || "").localeCompare(String(a.date || "")),
+    ],
+    [
+      "المصروفات",
+      "financeExpenses",
+      [
+        ["التاريخ", hijriTxt("date")],
+        ["البند", txt("category")],
+        ["المبلغ", txt("amount")],
+        ["ملاحظات", txt("notes")],
+        ["بواسطة", txt("createdBy")],
+      ],
+      (a, b) => String(b.date || "").localeCompare(String(a.date || "")),
+    ],
+  ];
+}
+
+function buildBackupWorkbook(data, meta) {
+  const wb = XLSX.utils.book_new();
+  const sheetNames = [];
+  const addSheet = (name, rows, widths) => {
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    if (widths) ws["!cols"] = widths.map((w) => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, ws, name);
+    sheetNames.push(name);
+  };
+
+  const readable = buildBackupReadableSheets(data);
+  const labels = {};
+  readable.forEach(([name, col]) => {
+    labels[col] = name;
+  });
+
+  // 1. ملخص
+  const summary = [
+    ["النسخة الاحتياطية - دار المُهتدية النسائية"],
+    [],
+    ["تاريخ النسخة", backupFormatDateTime(meta.createdAtMs)],
+    ["بواسطة", meta.createdBy || ""],
+    ["إجمالي السجلات", meta.total],
+    [],
+    ["القسم", "عدد السجلات"],
+  ];
+  BACKUP_COLLECTIONS.forEach((col) => {
+    summary.push([labels[col] || `بيانات النظام (${col})`, (data[col] || []).length]);
+  });
+  summary.push([]);
+  summary.push([
+    "ملاحظة",
+    "هذا الملف للحفظ والاطلاع. احتفظي به كما هو بدون تعديل، فهو يحتوي نسخة مطابقة من كل البيانات (منها كلمات مرور الحسابات) لإعادتها للنظام عند الحاجة.",
+  ]);
+  addSheet("ملخص", summary, [28, 60]);
+
+  // 2. الأوراق المقروءة
+  readable.forEach(([name, col, columns, sorter]) => {
+    const docs = (data[col] || []).slice();
+    if (sorter) docs.sort(sorter);
+    const rows = [columns.map(([title]) => title)];
+    docs.forEach((d) => {
+      rows.push(
+        columns.map(([, fn]) => {
+          const v = fn(d);
+          return v === undefined || v === null ? "" : v;
+        }),
+      );
+    });
+    addSheet(
+      name,
+      rows,
+      columns.map(([title]) => Math.max(12, Math.min(40, title.length + 8))),
+    );
+  });
+
+  // 3. الإعدادات (بند / قيمة)
+  const settingLabels = {
+    orgName: "اسم الدار",
+    subTitle: "الاسم الفرعي",
+    directorName: "اسم المديرة",
+    location: "الموقع",
+    headerFontSize: "حجم خط الترويسة",
+    logoNew: "الشعار",
+    logoOld: "الشعار القديم",
+    logoLogin: "شعار صفحة الدخول",
+  };
+  const settingsRows = [["المستند", "البند", "القيمة"]];
+  (data.settings || []).forEach((doc) => {
+    Object.keys(doc)
+      .filter((k) => k !== "id" && k !== "updatedAt" && k !== "_srvAt")
+      .forEach((k) => {
+        const v = doc[k];
+        settingsRows.push([
+          doc.id,
+          settingLabels[k] || k,
+          v && typeof v === "object" ? JSON.stringify(backupPlainValue(v)) : v,
+        ]);
+      });
+  });
+  addSheet("الإعدادات", settingsRows, [16, 24, 50]);
+
+  // 4. ورقة الاسترجاع المخفية: مستند في كل صف (المجموعة، المعرف، ثم نص JSON مقسّماً)
+  const restoreRows = [["المجموعة", "المعرف", "البيانات"]];
+  BACKUP_COLLECTIONS.forEach((col) => {
+    (data[col] || []).forEach((doc) => {
+      const json = JSON.stringify(backupPlainValue(doc));
+      const row = [col, String(doc.id)];
+      for (let i = 0; i < json.length; i += BACKUP_JSON_CHUNK) {
+        row.push(json.slice(i, i + BACKUP_JSON_CHUNK));
+      }
+      restoreRows.push(row);
+    });
+  });
+  addSheet(BACKUP_RESTORE_SHEET, restoreRows);
+
+  wb.Workbook = {
+    Views: [{ RTL: true }],
+    Sheets: sheetNames.map((n) => ({
+      Hidden: n === BACKUP_RESTORE_SHEET ? 1 : 0,
+    })),
+  };
+  return wb;
+}
+
+window.downloadFullBackup = async function () {
+  const user = window.currentUser;
+  if (!user || user.role !== window.ROLES.ADMIN) {
+    alert("⚠️ النسخة الاحتياطية متاحة لمديرة الدار فقط.");
+    return;
+  }
+  if (typeof XLSX === "undefined") {
+    alert("⚠️ مكتبة Excel غير متوفرة، تأكدي من الاتصال بالإنترنت ثم أعيدي تحميل الصفحة.");
+    return;
+  }
+  const firestoreDb =
+    typeof dbFirestore !== "undefined" && dbFirestore
+      ? dbFirestore
+      : typeof firebase !== "undefined"
+        ? firebase.firestore()
+        : null;
+  if (!firestoreDb || !navigator.onLine) {
+    alert("⚠️ يلزم اتصال بالإنترنت لأخذ النسخة الاحتياطية.");
+    return;
+  }
+
+  const btn = document.getElementById("btn-download-backup");
+  const status = document.getElementById("backup-status");
+  const setStatus = (msg) => {
+    if (status) status.textContent = msg;
+  };
+  if (btn) btn.disabled = true;
+
+  try {
+    // مرة واحدة كل أسبوعين: يُتحقق من آخر نسخة مسجّلة في قاعدة البيانات (قراءة واحدة)
+    setStatus("جاري التحقق من آخر نسخة...");
+    const statusRef = firestoreDb.collection("meta").doc("backupStatus");
+    const statusDoc = await statusRef.get({ source: "server" });
+    if (statusDoc.exists) {
+      const s = statusDoc.data() || {};
+      const lastMs =
+        (s.lastAt && typeof s.lastAt.toMillis === "function"
+          ? s.lastAt.toMillis()
+          : 0) ||
+        s.lastAtMs ||
+        0;
+      if (lastMs) {
+        try {
+          localStorage.setItem(
+            BACKUP_STATUS_CACHE_KEY,
+            JSON.stringify({ lastMs, by: s.by || "" }),
+          );
+        } catch (e) {}
+        renderBackupStatus();
+        if (Date.now() < nextBackupAllowedAt(lastMs)) {
+          setStatus("");
+          alert(
+            `⚠️ النسخة الاحتياطية متاحة مرة واحدة كل أسبوعين.\n\nآخر نسخة: ${backupFormatDateTime(lastMs)}\nالنسخة القادمة متاحة من: ${backupFormatDateTime(nextBackupAllowedAt(lastMs))}`,
+          );
+          return;
+        }
+      }
+    }
+
+    if (
+      !confirm(
+        "ستُقرأ كل بيانات الدار من قاعدة البيانات مرة واحدة الآن (قد تكون عدة آلاف من القراءات من الحد اليومي المجاني 50 ألفاً)، ثم يُنزَّل ملف Excel.\n\nلا يُعدَّل أو يُحذف أي شيء.\n\nمتابعة؟",
+      )
+    ) {
+      setStatus("");
+      return;
+    }
+
+    const data = {};
+    let total = 0;
+    for (let i = 0; i < BACKUP_COLLECTIONS.length; i++) {
+      const col = BACKUP_COLLECTIONS[i];
+      setStatus(`جاري قراءة البيانات (${i + 1}/${BACKUP_COLLECTIONS.length})...`);
+      const snap = await firestoreDb.collection(col).get({ source: "server" });
+      data[col] = snap.docs.map((d) => {
+        const item = { id: d.id, ...backupPlainValue(d.data()) };
+        delete item._srvAt;
+        return item;
+      });
+      total += snap.size;
+    }
+
+    setStatus("جاري تجهيز ملف Excel...");
+    const createdAtMs = Date.now();
+    const wb = buildBackupWorkbook(data, {
+      createdAtMs,
+      createdBy: user.name || "",
+      total,
+    });
+    const d = new Date(createdAtMs);
+    const fileName = `نسخة_احتياطية_النساء_${hijriFileStamp()}.xlsx`;
+
+    // تسجيل موعد النسخة قبل التنزيل حتى يُطبَّق حد الأسبوعين
+    try {
+      await statusRef.set(
+        {
+          lastAt: firebase.firestore.FieldValue.serverTimestamp(),
+          lastAtMs: createdAtMs,
+          by: user.name || "",
+          total,
+        },
+        { merge: true },
+      );
+    } catch (e) {
+      console.warn("تعذّر تسجيل موعد النسخة الاحتياطية:", e);
+    }
+    try {
+      localStorage.setItem(
+        BACKUP_STATUS_CACHE_KEY,
+        JSON.stringify({ lastMs: createdAtMs, by: user.name || "" }),
+      );
+    } catch (e) {}
+
+    XLSX.writeFile(wb, fileName);
+    renderBackupStatus();
+    setStatus(`✅ تم تنزيل النسخة (${total} سجل)`);
+  } catch (e) {
+    console.error("فشل أخذ النسخة الاحتياطية:", e);
+    setStatus("");
+    alert("❌ تعذر أخذ النسخة الاحتياطية، تأكدي من الاتصال وحاولي مرة أخرى.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+// مزامنة كاملة يدوية (للمديرة): تعيد قراءة كل البيانات مرة واحدة الآن
+window.runManualFullSync = async function () {
+  const user = window.currentUser;
+  if (!user || user.role !== window.ROLES.ADMIN) return;
+  if (
+    !confirm(
+      "سيتم تحميل كل البيانات من قاعدة البيانات الآن (مثل أول تشغيل على الجهاز).\nاستخدمها فقط إذا لاحظت أن بيانات لا تظهر على هذا الجهاز.\n\nمتابعة؟",
+    )
+  )
+    return;
+  const btn = document.getElementById("btn-manual-full-sync");
+  const status = document.getElementById("manual-sync-status");
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "جاري المزامنة الكاملة...";
+  try {
+    const mode = await syncAndPurgeDataFromCloud({ forceFull: true });
+    if (status)
+      status.textContent =
+        mode === "full" ? "✅ تمت المزامنة الكاملة" : "⚠️ تعذّرت المزامنة، حاولي لاحقاً";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+// ==========================================================================
+// التسميع عن بعد (تجريبي - للمديرة فقط حالياً)
+// الصوت والصورة في غرفة خارجية دائمة لكل حلقة (Jitsi Meet افتراضياً لأنه بلا حد وقت ولا يحتاج
+// الطالبة حساباً، ويمكن وضع أي رابط آخر). داخل البرنامج: رابط الغرفة، والدخول بالاسم وبالصوت
+// فقط، ودور التسميع مع عدّاد وقت لكل طالب، والانتقال لرصد تسميعه في شاشة التسميع المعتادة.
+// - رابط الغرفة يُحفظ في سجل الحلقة نفسه (حقل remoteRoomUrl فقط، دون إعادة كتابة السجل كاملاً).
+// - الدور والتوقيت يُحفظان على هذا الجهاز فقط (لا قراءات ولا كتابات).
+// ==========================================================================
+const REMOTE_QUEUE_KEY = "HALAQA3_REMOTE_QUEUE_V1";
+let remoteTimerInterval = null;
+
+function remoteTodayStr() {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
+}
+
+function readRemoteQueue(circleId) {
+  try {
+    const all = JSON.parse(localStorage.getItem(REMOTE_QUEUE_KEY) || "{}");
+    const q = all[circleId];
+    return q && q.date === remoteTodayStr() ? q : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeRemoteQueue(circleId, q) {
+  try {
+    const all = JSON.parse(localStorage.getItem(REMOTE_QUEUE_KEY) || "{}");
+    // يُحتفظ بدور اليوم فقط
+    Object.keys(all).forEach((k) => {
+      if (!all[k] || all[k].date !== remoteTodayStr()) delete all[k];
+    });
+    all[circleId] = q;
+    localStorage.setItem(REMOTE_QUEUE_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
+function remoteCircleStudents(circleId) {
+  return (window.appStore?.students || [])
+    .filter((s) => s.status === "active" && studentInCircle(s, circleId))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
+}
+
+// دور اليوم للحلقة: الترتيب المحفوظ + أي طالبة جديد في آخره، ويُستبعد من لم يعد نشطاً
+function getRemoteQueue(circleId) {
+  const ids = remoteCircleStudents(circleId).map((s) => s.id);
+  const q = readRemoteQueue(circleId) || {
+    date: remoteTodayStr(),
+    order: [],
+    done: {},
+    currentId: null,
+    startedAt: null,
+  };
+  q.order = q.order.filter((id) => ids.includes(id));
+  ids.forEach((id) => {
+    if (!q.order.includes(id)) q.order.push(id);
+  });
+  if (q.currentId && !ids.includes(q.currentId)) {
+    q.currentId = null;
+    q.startedAt = null;
+  }
+  return q;
+}
+
+function formatRemoteDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function newJitsiRoomUrl(circleId) {
+  const rand = Array.from(crypto.getRandomValues(new Uint8Array(8)))
+    .map((b) => (b % 36).toString(36))
+    .join("");
+  const safeCircle = String(circleId).replace(/[^a-zA-Z0-9]/g, "").slice(-8);
+  return `https://meet.jit.si/HudaHalaqa-${safeCircle}-${rand}`;
+}
+
+// رابط الدخول: في Jitsi يُكتب الاسم تلقائياً ويبدأ بالصوت فقط (الكاميرا تُفتح عند الحاجة)
+function remoteJoinUrl(roomUrl, displayName) {
+  if (!/^https:\/\/meet\.jit\.si\//i.test(roomUrl)) return roomUrl;
+  const base = roomUrl.split("#")[0];
+  const params = [
+    `userInfo.displayName=${encodeURIComponent(JSON.stringify(displayName || "المديرة"))}`,
+    "config.startWithVideoMuted=true",
+    "config.startWithAudioMuted=false",
+  ];
+  return `${base}#${params.join("&")}`;
+}
+
+window.renderRemoteTasmeea = function () {
+  if (!window.currentUser || window.currentUser.role !== window.ROLES.ADMIN)
+    return;
+  const select = document.getElementById("remote-circle-select");
+  const roomBox = document.getElementById("remote-room-box");
+  const queueBox = document.getElementById("remote-queue-box");
+  if (!select || !roomBox || !queueBox) return;
+
+  const circles = (window.appStore?.circles || [])
+    .slice()
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
+  const current = select.value;
+  select.innerHTML =
+    '<option value="">— اختاري الحلقة —</option>' +
+    circles
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`,
+      )
+      .join("");
+  if (circles.some((c) => c.id === current)) select.value = current;
+
+  const circleId = select.value;
+  clearInterval(remoteTimerInterval);
+  if (!circleId) {
+    roomBox.innerHTML =
+      '<p class="text-muted" style="margin: 0.5rem 0 0;">اختاري الحلقة لعرض غرفتها ودور التسميع.</p>';
+    queueBox.innerHTML = "";
+    return;
+  }
+  const circle = circles.find((c) => c.id === circleId) || {};
+  const roomUrl = String(circle.remoteRoomUrl || "").trim();
+  const cid = escapeHtml(circleId);
+
+  roomBox.innerHTML = `
+    <div style="background: var(--bg-soft-panel); border: 1px solid var(--border-color); border-radius: 8px; padding: 0.9rem; margin-top: 0.5rem;">
+      <label style="font-weight: 800;">رابط غرفة الحلقة (دائم)</label>
+      <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
+        <input type="url" id="remote-room-url" class="form-control" style="flex: 1 1 260px; direction: ltr; text-align: left;" value="${escapeHtml(roomUrl)}" placeholder="https://meet.jit.si/..." />
+        <button type="button" class="btn btn-outline-brown btn-sm" onclick="saveRemoteRoomUrl('${cid}')">حفظ الرابط</button>
+        ${roomUrl ? "" : `<button type="button" class="btn btn-sm" style="background:#4527a0; color:#fff;" onclick="createRemoteRoom('${cid}')">إنشاء غرفة Jitsi دائمة</button>`}
+      </div>
+      <small class="text-muted" style="display:block; margin-top:6px;">يمكن وضع رابط أي برنامج (Jitsi أو Google Meet أو Teams). Jitsi مجاني بلا حد وقت والطالبة لا يحتاج حساباً، وفي الجوال يحتاج تطبيق Jitsi Meet المجاني. أول دخول للمديرة قد يطلب تسجيل الدخول بحساب Google لفتح الغرفة.</small>
+      ${
+        roomUrl
+          ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:0.75rem;">
+               <a class="btn btn-primary" href="${escapeHtml(remoteJoinUrl(roomUrl, window.currentUser.name))}" target="_blank" rel="noopener">دخول الغرفة (بالصوت)</a>
+               <button type="button" class="btn btn-outline-brown" onclick="copyRemoteRoomUrl()">نسخ الرابط</button>
+             </div>`
+          : ""
+      }
+    </div>`;
+
+  renderRemoteQueue(circleId);
+};
+
+window.copyRemoteRoomUrl = function () {
+  const v = document.getElementById("remote-room-url")?.value || "";
+  if (!v) return;
+  const done = () => showQuickSaveConfirmation("📋 تم نسخ الرابط");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(v)
+      .then(done, () => prompt("انسخي الرابط:", v));
+  } else {
+    prompt("انسخي الرابط:", v);
+  }
+};
+
+window.saveRemoteRoomUrl = async function (circleId) {
+  if (!window.currentUser || window.currentUser.role !== window.ROLES.ADMIN)
+    return;
+  const v = String(
+    document.getElementById("remote-room-url")?.value || "",
+  ).trim();
+  if (v && !/^https:\/\//i.test(v)) {
+    alert("⚠️ يجب أن يبدأ الرابط بـ https://");
+    return;
+  }
+  const circle = (window.appStore?.circles || []).find(
+    (c) => c.id === circleId,
+  );
+  if (!circle) return;
+  circle.remoteRoomUrl = v;
+  // يُحفظ حقل الرابط فقط (لا يُعاد إرسال سجل الحلقة كاملاً)
+  const ok = await saveToCloud("circles", circleId, {
+    id: circleId,
+    remoteRoomUrl: v,
+  });
+  if (ok !== false) showQuickSaveConfirmation("✅ تم حفظ رابط الغرفة");
+  renderRemoteTasmeea();
+};
+
+window.createRemoteRoom = function (circleId) {
+  const input = document.getElementById("remote-room-url");
+  if (input) input.value = newJitsiRoomUrl(circleId);
+  saveRemoteRoomUrl(circleId);
+};
+
+function renderRemoteQueue(circleId) {
+  const box = document.getElementById("remote-queue-box");
+  if (!box) return;
+  const q = getRemoteQueue(circleId);
+  writeRemoteQueue(circleId, q);
+  const byId = new Map(remoteCircleStudents(circleId).map((s) => [s.id, s]));
+  const today = remoteTodayStr();
+  const attFor = (sid) =>
+    (window.appStore?.attendance || []).find(
+      (a) => a.studentId === sid && a.date === today,
+    );
+  const attLabel = {
+    present: "🟢 حاضرة",
+    late: "🟡 متأخرة",
+    absent: "🔴 غائبة",
+    excused: "🔵 مستأذنة",
+  };
+  const doneCount = q.order.filter((id) => q.done[id]).length;
+  const cur = q.currentId ? byId.get(q.currentId) : null;
+  const cid = escapeHtml(circleId);
+
+  const rows = q.order
+    .map((sid, i) => {
+      const s = byId.get(sid);
+      if (!s) return "";
+      const id = escapeHtml(sid);
+      const isCur = q.currentId === sid;
+      const done = q.done[sid];
+      const att = attFor(sid);
+      return `
+        <tr style="${isCur ? "background:#ede7f6;" : done ? "opacity:0.75;" : ""}">
+          <td style="text-align:center; font-weight:800;">${i + 1}</td>
+          <td style="font-weight:700;">${escapeHtml(s.name)} ${isCur ? '<span class="badge" style="background:#4527a0; color:#fff;">تسمّع الآن</span>' : ""}</td>
+          <td style="text-align:center;">${att ? attLabel[att.status] || "—" : '<span class="text-muted">—</span>'}</td>
+          <td style="text-align:center; font-weight:700;">${done ? `✅ ${formatRemoteDuration(done.ms)}` : isCur ? `<span id="remote-live-timer">${formatRemoteDuration(Date.now() - q.startedAt)}</span>` : "—"}</td>
+          <td>
+            <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:center;">
+              ${isCur ? `<button type="button" class="btn btn-success btn-sm" onclick="remoteFinishCurrent('${cid}')">انتهى</button>` : `<button type="button" class="btn btn-outline-brown btn-sm" onclick="remoteStartStudent('${cid}', '${id}')">▶️ ابدأ</button>`}
+              <button type="button" class="btn btn-sm btn-primary" onclick="remoteOpenTasmeea('${cid}', '${id}')">رصد</button>
+              <button type="button" class="btn btn-sm" title="تقديم" onclick="remoteMove('${cid}', '${id}', -1)" ${i === 0 ? "disabled" : ""}></button>
+              <button type="button" class="btn btn-sm" title="تأخير" onclick="remoteMove('${cid}', '${id}', 1)" ${i === q.order.length - 1 ? "disabled" : ""}></button>
+            </div>
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  box.innerHTML = `
+    <div class="card">
+      <div class="card-header flex-between" style="flex-wrap: wrap; gap: 0.5rem;">
+        <h3 style="margin: 0;">دور التسميع اليوم</h3>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <span class="badge badge-active">سمّعت ${doneCount} من ${q.order.length}</span>
+          <button type="button" class="btn btn-sm btn-primary" onclick="remoteNext('${cid}')">التالي</button>
+          <button type="button" class="btn btn-sm btn-outline-brown" onclick="remoteResetQueue('${cid}')">↺ بدء الدور من جديد</button>
+        </div>
+      </div>
+      ${cur ? `<div style="padding:0.6rem 1rem; background:#ede7f6; font-weight:800;">تسمّع الآن: ${escapeHtml(cur.name)}</div>` : ""}
+      <div class="card-body p-0">
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:40px;">م</th>
+                <th>الطالبة</th>
+                <th style="text-align:center;">حضور اليوم</th>
+                <th style="text-align:center;">الوقت</th>
+                <th style="text-align:center;">إجراء</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="5" class="text-center text-muted p-4">لا يوجد طالبات نشطات في هذه الحلقة</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+
+  clearInterval(remoteTimerInterval);
+  if (q.currentId && q.startedAt) {
+    remoteTimerInterval = setInterval(() => {
+      const el = document.getElementById("remote-live-timer");
+      if (!el) {
+        clearInterval(remoteTimerInterval);
+        return;
+      }
+      el.textContent = `⏱️ ${formatRemoteDuration(Date.now() - q.startedAt)}`;
+    }, 1000);
+  }
+}
+
+function remoteFinishInQueue(q) {
+  if (q.currentId && q.startedAt) {
+    const prev = q.done[q.currentId];
+    q.done[q.currentId] = {
+      ms: (prev ? prev.ms : 0) + (Date.now() - q.startedAt),
+    };
+  }
+  q.currentId = null;
+  q.startedAt = null;
+}
+
+window.remoteStartStudent = function (circleId, sid) {
+  const q = getRemoteQueue(circleId);
+  remoteFinishInQueue(q);
+  q.currentId = sid;
+  q.startedAt = Date.now();
+  writeRemoteQueue(circleId, q);
+  renderRemoteQueue(circleId);
+};
+
+window.remoteFinishCurrent = function (circleId) {
+  const q = getRemoteQueue(circleId);
+  remoteFinishInQueue(q);
+  writeRemoteQueue(circleId, q);
+  renderRemoteQueue(circleId);
+};
+
+window.remoteNext = function (circleId) {
+  const q = getRemoteQueue(circleId);
+  remoteFinishInQueue(q);
+  const next = q.order.find((id) => !q.done[id]);
+  if (next) {
+    q.currentId = next;
+    q.startedAt = Date.now();
+  } else {
+    showQuickSaveConfirmation("✅ انتهى دور التسميع لجميع الطالبات");
+  }
+  writeRemoteQueue(circleId, q);
+  renderRemoteQueue(circleId);
+};
+
+window.remoteMove = function (circleId, sid, dir) {
+  const q = getRemoteQueue(circleId);
+  const i = q.order.indexOf(sid);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= q.order.length) return;
+  [q.order[i], q.order[j]] = [q.order[j], q.order[i]];
+  writeRemoteQueue(circleId, q);
+  renderRemoteQueue(circleId);
+};
+
+window.remoteResetQueue = function (circleId) {
+  if (
+    !confirm(
+      "بدء دور التسميع من جديد لهذه الحلقة (يُمسح التوقيت المسجّل اليوم على هذا الجهاز)؟",
+    )
+  )
+    return;
+  writeRemoteQueue(circleId, {
+    date: remoteTodayStr(),
+    order: [],
+    done: {},
+    currentId: null,
+    startedAt: null,
+  });
+  renderRemoteQueue(circleId);
+};
+
+// رصد تسميع الطالبة في شاشة التسميع المعتادة (نفس أزرار الاعتماد والتوقف تماماً)
+window.remoteOpenTasmeea = function (circleId, sid) {
+  navigateTo("view-tasmeea");
+  const cs = document.getElementById("tasmeea-circle-select");
+  const ds = document.getElementById("tasmeea-date-select");
+  if (ds) ds.value = remoteTodayStr();
+  if (cs) {
+    cs.value = circleId;
+    if (typeof renderTasmeeaStudents === "function") renderTasmeeaStudents();
+  }
+  setTimeout(() => {
+    const details = document.getElementById(`tasmeea-details-${sid}`);
+    if (
+      details &&
+      details.style.display === "none" &&
+      typeof toggleTasmeeaAccordion === "function"
+    )
+      toggleTasmeeaAccordion(sid);
+    document
+      .getElementById(`tasmeea-card-${sid}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 150);
 };

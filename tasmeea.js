@@ -1,7 +1,7 @@
 /**
  * ==========================================================================
- * tasmeea.js - محرك التسميع اليومي الذكي وعزل طالبات وحلقات المعلمة
- * دار المُهتدية النسائية — جامع الهدى
+ * tasmeea.js - محرك التسميع اليومي، إتاحة التسميع للمدير، وتوثيق عمليات المعلمات
+ * دار المُهتدية النسائية
  * ==========================================================================
  */
 
@@ -14,13 +14,47 @@ window.appStore = window.appStore || {
   teacherLogs: [],
 };
 
-// تهيئة شاشة التسميع عند تحميل الصفحة أو تغيير الحلقة والتاريخ
 document.addEventListener("DOMContentLoaded", () => {
   const circleSelect = document.getElementById("tasmeea-circle-select");
   const dateSelect = document.getElementById("tasmeea-date-select");
 
   if (dateSelect && !dateSelect.value) {
-    dateSelect.value = new Date().toISOString().split("T")[0];
+    // تاريخ اليوم بالتوقيت المحلي - وليس عبر toISOString() التي تحوّل للتوقيت العالمي
+    // UTC فتُظهر أحياناً تاريخ الأمس (بين منتصف الليل والثالثة فجراً بتوقيت السعودية
+    // UTC+3)، فيُحفظ اعتماد المعلمة/المديرة تحت تاريخ خاطئ ويبدو أن التعديل "لم يُحفظ"
+    // عند البحث عنه لاحقاً تحت تاريخ اليوم الصحيح
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    dateSelect.value = `${y}-${m}-${d}`;
+  }
+
+  // إن بقيت الصفحة مفتوحة حتى بعد منتصف الليل: يتقدّم التاريخ وحده لليوم الجديد (فقط إن كان
+  // ما زال على "اليوم" الذي فُتحت به الصفحة، وليس تاريخاً اختاره المستخدم بنفسه)
+  if (dateSelect) {
+    const localToday = () => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
+    };
+    let autoDate = dateSelect.value;
+    const advanceIfNewDay = () => {
+      const today = localToday();
+      if (today === autoDate) return;
+      if (dateSelect.value === autoDate) {
+        dateSelect.value = today;
+        if (
+          document.getElementById("view-tasmeea")?.classList.contains("active")
+        ) {
+          renderTasmeeaStudents();
+        }
+      }
+      autoDate = today;
+    };
+    setInterval(advanceIfNewDay, 60 * 1000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") advanceIfNewDay();
+    });
   }
 
   if (circleSelect) {
@@ -29,10 +63,13 @@ document.addEventListener("DOMContentLoaded", () => {
   if (dateSelect) {
     dateSelect.addEventListener("change", renderTasmeeaStudents);
   }
+
+  const kashfCircleSelect = document.getElementById("kashf-circle-select");
+  if (kashfCircleSelect) {
+    kashfCircleSelect.addEventListener("change", renderTasmeeaKashfStudents);
+  }
 });
 
-// أيام الدوام الرسمية للدار (الأحد إلى الأربعاء) - تُستخدم لتحديد الغياب
-// التلقائي حين لا تُسجَّل المعلمة أي تحضير صريح لطالبة في يوم دوام فعلي
 function isOfficialWorkdayTasmeea(dateStr) {
   if (!dateStr) return false;
   const d = new Date(dateStr + "T00:00:00");
@@ -40,15 +77,124 @@ function isOfficialWorkdayTasmeea(dateStr) {
   return day >= 0 && day <= 3;
 }
 
+// تذكير غير مزعج (نافذة في منتصف الشاشة، وليس شريطاً بالأعلى) يظهر للمعلمة بحد
+// أقصى مرتين في اليوم، وفقط أيام الأحد-الأربعاء، لتذكيره بتحضير طالباتها إن لم يكن
+// قد أتمّ ذلك بعد - بدون قفل أي شيء، يُغلَق فوراً بضغطة زر واحدة
+const TASMEEA_ATT_REMINDER_KEY_PREFIX = "halaqat_tasmeea_att_reminder_";
+
+function maybeShowTasmeeaAttendanceReminderModal() {
+  const today = toLocalDateStr(new Date());
+  if (!isOfficialWorkdayTasmeea(today)) return;
+  if (document.getElementById("tasmeea-attendance-reminder-modal")) return;
+
+  const storageKey = TASMEEA_ATT_REMINDER_KEY_PREFIX + today;
+  const shownCount = Number(localStorage.getItem(storageKey) || 0);
+  if (shownCount >= 2) return;
+  localStorage.setItem(storageKey, String(shownCount + 1));
+
+  const modal = document.createElement("div");
+  modal.id = "tasmeea-attendance-reminder-modal";
+  modal.style.cssText =
+    "position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; z-index: 99998;";
+  modal.innerHTML = `
+    <div style="background: var(--bg-card); border-radius: 12px; padding: 1.5rem; max-width: 340px; width: 90%; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.25);">
+      <div style="font-size: 2rem; margin-bottom: 0.5rem;"></div>
+      <h3 style="margin: 0 0 0.5rem; font-weight: 800; color: var(--primary-brown);">تذكير بتحضير الطالبات</h3>
+      <p class="text-muted" style="margin-bottom: 1.2rem;">لا تنسَ تحضير جميع طالبات حلقتكِ لهذا اليوم.</p>
+      <button class="btn btn-primary" style="width: 100%;" onclick="document.getElementById('tasmeea-attendance-reminder-modal').remove()">إنهاء</button>
+    </div>
+  `;
+  document.body.appendChild(modal);
+}
+
 function getCircleNameTasmeea(circleId) {
   const c = (window.appStore?.circles || []).find((x) => x.id === circleId);
   return c ? c.name : "—";
 }
 
-// ترحيل تلقائي لمقرر اليوم: يبقى نفس آخر مقرر معروف (سواء كان محدداً صراحة كـ"مقرر الغد"
-// أو كان مجرد "مقرر اليوم" الذي لم يُتبع بتحديد مقرر غدٍ له) ويتكرر يوماً بعد يوم - حتى لو
-// تخللته أيام غياب متعددة أو أيام لم يُسجَّل بها شيء إطلاقاً لهذا القسم بعينه - إلى أن تسجّل
-// المعلمة أو المديرة قيمة صريحة جديدة (لنفس اليوم أو كـ"مقرر غد") فتحل محل القديمة فوراً
+// حقول كل قسم من أقسام التسميع الثلاثة
+window.TASMEEA_SECTION_FIELDS = {
+  hifz: {
+    surah: "hifzSurah",
+    rating: "hifzRating",
+    next: "nextHifz",
+    order: "hifzOrderAt",
+    stopped: "hifzStopped",
+    label: "الدرس الجديد",
+  },
+  murajaa: {
+    surah: "murajaaSurah",
+    rating: "murajaaRating",
+    next: "nextMurajaa",
+    order: "murajaaOrderAt",
+    stopped: "murajaaStopped",
+    label: "المراجعة",
+  },
+  tilawa: {
+    surah: "tilawaSurah",
+    rating: "tilawaRating",
+    next: "nextTilawa",
+    order: "tilawaOrderAt",
+    stopped: "tilawaStopped",
+    label: "التلاوة",
+  },
+};
+
+// التوقف: زر "متوقف" يسجّل القسم متوقفاً في ذلك اليوم فقط دون كتابة أي نص في خانة الدرس.
+// والنصوص القديمة التي كتبها المعلمة يدوياً (مثل "متوقف عن الدرس") تُعامل كتوقف أيضاً، فلا
+// تُرحَّل كمقرر ولا تظهر كبداية أو نهاية في التقارير
+window.isTasmeeaStopText = function (value) {
+  return /(توقف|موقوف)/.test(String(value || ""));
+};
+
+window.isTasmeeaSectionStopped = function (record, section) {
+  const f = window.TASMEEA_SECTION_FIELDS[section];
+  if (!record || !f) return false;
+  return record[f.stopped] === true || isTasmeeaStopText(record[f.surah]);
+};
+
+// هل سمّعت الطالبة فعلاً في هذا السجل؟ (قسم معتمد بمقرر أو تقدير، لا ملاحظة فقط ولا توقف)
+window.isTasmeeaRecordRecited = function (record) {
+  if (!record) return false;
+  return Object.keys(window.TASMEEA_SECTION_FIELDS).some((section) => {
+    const f = window.TASMEEA_SECTION_FIELDS[section];
+    if (isTasmeeaSectionStopped(record, section)) return false;
+    return Boolean(String(record[f.surah] || "").trim() || record[f.rating]);
+  });
+};
+
+// ما يُرسل للخادم عند اعتماد/إلغاء/توقف قسم: حقول ذلك القسم فقط مع بيانات السجل الأساسية، حتى
+// لا تُكتب نسخة الجوال القديمة من الأقسام الأخرى فوق ما اعتمده غيره لنفس الطالبة في نفس اليوم
+window.tasmeeaSectionPatch = function (record, section) {
+  const f = window.TASMEEA_SECTION_FIELDS[section];
+  const patch = {
+    id: record.id,
+    studentId: record.studentId,
+    circleId: record.circleId,
+    date: record.date,
+    rating: record.rating || "",
+    updatedBy: record.updatedBy,
+  };
+  if (f) {
+    patch[f.surah] = record[f.surah] || "";
+    patch[f.rating] = record[f.rating] || "";
+    patch[f.next] = record[f.next] || "";
+    patch[f.order] = record[f.order] || null;
+    patch[f.stopped] = record[f.stopped] === true;
+  }
+  return patch;
+};
+
+// نص القسم للعرض في الجداول والتقارير اليومية: "⏸️ متوقف" للقسم المتوقف، وإلا نص المقرر
+window.tasmeeaSectionDisplay = function (record, section, emptyText) {
+  const f = window.TASMEEA_SECTION_FIELDS[section];
+  if (!record || !f) return emptyText;
+  if (isTasmeeaSectionStopped(record, section)) return "⏸️ متوقف";
+  return escapeHtml(record[f.surah]) || emptyText;
+};
+
+// ترحيل تلقائي لمقرر اليوم: يبقى نفس آخر مقرر معروف ويتكرر يوماً بعد يوم (أيام التوقف
+// تُتخطّى فيبقى آخر درس حقيقي هو المقرر)
 window.getCarriedForwardLessonValue = function (
   studentId,
   dateVal,
@@ -58,24 +204,112 @@ window.getCarriedForwardLessonValue = function (
   const allTasm = (window.appStore?.tasmeea || [])
     .filter((t) => t.studentId === studentId)
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const usable = (v) => Boolean(v) && !isTasmeeaStopText(v);
 
-  // 1. قيمة صريحة مسجّلة لهذا اليوم بالذات - لها الأولوية دائماً مهما وُجد غيرها
   const todayRecord = allTasm.find((t) => t.date === dateVal);
-  if (todayRecord && todayRecord[todayField]) {
+  if (todayRecord && usable(todayRecord[todayField])) {
     return todayRecord[todayField];
   }
 
-  // 2. ابحث للخلف يوماً فيوماً (متجاهلاً الأيام التي لم يُسجَّل بها شيء لهذا القسم بعينه)
-  //    عن آخر قيمة معروفة - أولوية لِما حُدِّد صراحة كـ"مقرر غد"، وإلا فآخر "مقرر يوم" يتكرر تلقائياً
   for (const t of allTasm) {
     if (t.date >= dateVal) continue;
-    if (t[nextFieldName]) return t[nextFieldName];
-    if (t[todayField]) return t[todayField];
+    if (usable(t[nextFieldName])) return t[nextFieldName];
+    if (usable(t[todayField])) return t[todayField];
   }
   return "";
 };
 
 // عرض قائمة طالبات الحلقة مع إتاحة الوصول الكامل للمديرة وعزل المعلمة
+// ==========================================================================
+// حفظ حالة الشاشة عند إعادة الرسم: كل إعادة رسم لقائمة الطالبات (بعد انتهاء المزامنة
+// السحابية، أو بعد اعتماد قسم، أو بعد تحضير طالبة آخر) كانت تستبدل المحتوى كاملاً فتُغلق
+// البطاقات المفتوحة وتُمسح كل حقول المعلمة المكتوبة التي لم تُعتمد بعد، فيضطر لإعادة
+// كتابتها واعتمادها مرة ثانية. هذه الدوال تلتقط الحقول المعدَّلة فعلاً (وليس المحفوظة) مع
+// البطاقات المفتوحة والتركيز ثم تعيدها بعد الرسم.
+// ==========================================================================
+function isFormFieldEdited(el) {
+  if (el.tagName === "SELECT") {
+    let defaultIdx = [...el.options].findIndex((o) => o.defaultSelected);
+    if (defaultIdx < 0) defaultIdx = 0;
+    return el.selectedIndex !== defaultIdx;
+  }
+  return el.value !== el.defaultValue;
+}
+
+// بعد حفظ حقول (أو إلغاء اعتمادها) تُعدّ قيمها الحالية "محفوظة" فلا تُستعاد كأنها
+// كتابة غير محفوظة عند إعادة الرسم التالية
+function markTasmeeaFieldsClean(studentId, names) {
+  const details = document.getElementById(`tasmeea-details-${studentId}`);
+  if (!details) return;
+  details.querySelectorAll("input[name], select[name]").forEach((el) => {
+    if (names && !names.includes(el.name)) return;
+    if (el.tagName === "SELECT") {
+      [...el.options].forEach((o) => {
+        o.defaultSelected = o.selected;
+      });
+    } else {
+      el.defaultValue = el.value;
+    }
+  });
+}
+
+function captureTasmeeaUiState(container, renderKey) {
+  if (!container || container.dataset.renderKey !== renderKey) return null;
+  const state = { open: [], fields: {}, focus: null };
+  container.querySelectorAll('[id^="tasmeea-details-"]').forEach((details) => {
+    const sid = details.id.replace("tasmeea-details-", "");
+    if (details.style.display === "block") state.open.push(sid);
+    details.querySelectorAll("input[name], select[name]").forEach((el) => {
+      if (isFormFieldEdited(el)) state.fields[`${sid}|${el.name}`] = el.value;
+    });
+  });
+  const active = document.activeElement;
+  if (active && active.name && container.contains(active)) {
+    const details = active.closest('[id^="tasmeea-details-"]');
+    if (details) {
+      state.focus = {
+        key: `${details.id.replace("tasmeea-details-", "")}|${active.name}`,
+        start: active.selectionStart,
+        end: active.selectionEnd,
+      };
+    }
+  }
+  return state;
+}
+
+function restoreTasmeeaUiState(container, state) {
+  if (!container || !state) return;
+  const findField = (key) => {
+    const sep = key.indexOf("|");
+    const details = document.getElementById(
+      `tasmeea-details-${key.slice(0, sep)}`,
+    );
+    return details
+      ? details.querySelector(`[name="${key.slice(sep + 1)}"]`)
+      : null;
+  };
+  state.open.forEach((sid) => {
+    const details = document.getElementById(`tasmeea-details-${sid}`);
+    if (details) details.style.display = "block";
+    const arrow = document.getElementById(`tasmeea-arrow-${sid}`);
+    if (arrow) arrow.textContent = "▲";
+  });
+  Object.entries(state.fields).forEach(([key, value]) => {
+    const el = findField(key);
+    if (el) el.value = value;
+  });
+  if (state.focus) {
+    const el = findField(state.focus.key);
+    if (el) {
+      el.focus({ preventScroll: true });
+      try {
+        if (state.focus.start !== null && state.focus.start !== undefined)
+          el.setSelectionRange(state.focus.start, state.focus.end);
+      } catch (e) {}
+    }
+  }
+}
+
 function renderTasmeeaStudents() {
   const circleId = document.getElementById("tasmeea-circle-select")?.value;
   const dateVal = document.getElementById("tasmeea-date-select")?.value;
@@ -84,10 +318,8 @@ function renderTasmeeaStudents() {
   if (!container) return;
 
   const user = window.currentUser;
-  const isAdmin = user && user.role === "admin";
   const isTeacher = user && user.role === "teacher";
 
-  // التحقق الأمني: المعلمة تُقيَّد بحلقاتها فقط، بينما يُتاح للمديرة فحص أي حلقة
   if (isTeacher) {
     const teacherObj = (window.appStore?.teachers || []).find(
       (t) =>
@@ -108,7 +340,7 @@ function renderTasmeeaStudents() {
     if (circleId && !teacherCircleIds.includes(circleId)) {
       container.innerHTML = `
         <div class="empty-state-card">
-          <h3>⚠️ غير مصرح لكِ بالوصول</h3>
+          <h3>غير مصرح لكِ بالوصول</h3>
           <p class="text-muted">هذه الحلقة غير مسندة لكِ حالياً.</p>
         </div>
       `;
@@ -130,20 +362,46 @@ function renderTasmeeaStudents() {
   }
 
   const circleStudents = (window.appStore.students || [])
-    .filter((s) => s.circleId === circleId && s.status === "active")
+    .filter((s) => studentInCircle(s, circleId) && s.status === "active")
     .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   if (circleStudents.length === 0) {
     container.innerHTML = `
       <div class="empty-state-card">
-        <h3>لا توجد طالبات في هذه الحلقة</h3>
-        <p class="text-muted">يمكنكِ إضافة طالبات للحلقة من شاشة إدارة الطالبات</p>
+        <h3>لا يوجد طالبات في هذه الحلقة</h3>
+        <p class="text-muted">يمكنكِ إضافة طالبات للحلقة من شاشة إدارة الدار</p>
       </div>
     `;
     return;
   }
 
+  // تنبيه توعوي فقط (لا يقفل تسجيل المقررات): يذكّر المعلمة بتحضير كل طالبات
+  // الحلقة لهذا اليوم إن لم يكن قد فعل بعد. المديرة لا يُعنى بهذا التنبيه.
+  const allAttendanceTaken = circleStudents.every((s) => {
+    const rec = (window.appStore.attendance || []).find(
+      (a) => a.studentId === s.id && a.date === dateVal,
+    );
+    return rec && rec.status && rec.status !== "";
+  });
+  const isAdminUser = user && user.role === "admin";
+  const showAttendanceReminderBanner = !isAdminUser && !allAttendanceTaken;
+
   let html = "";
+  if (showAttendanceReminderBanner) {
+    const remaining = circleStudents.filter((s) => {
+      const rec = (window.appStore.attendance || []).find(
+        (a) => a.studentId === s.id && a.date === dateVal,
+      );
+      return !(rec && rec.status && rec.status !== "");
+    }).length;
+    html += `
+      <div class="empty-state-card" style="margin-bottom: 1rem; background: #fff3e0; border: 1px solid #ffcc80;">
+        <h3>سجّلي حضور جميع الطالبات</h3>
+        <p class="text-muted">يفضَّل تحضير جميع طالبات الحلقة لهذا اليوم قبل البدء بتسجيل المقررات. متبقٍ (${remaining}) طالبة بدون تحضير.</p>
+      </div>
+    `;
+  }
+
   circleStudents.forEach((student, index) => {
     const existingRecord =
       (window.appStore.tasmeea || []).find(
@@ -164,10 +422,402 @@ function renderTasmeeaStudents() {
     );
   });
 
+  const tasmeeaRenderKey = `${circleId}|${dateVal}`;
+  const savedUiState = captureTasmeeaUiState(container, tasmeeaRenderKey);
   container.innerHTML = html;
+  container.dataset.renderKey = tasmeeaRenderKey;
+  restoreTasmeeaUiState(container, savedUiState);
+
+  if (
+    !isAdminUser &&
+    !allAttendanceTaken &&
+    typeof maybeShowTasmeeaAttendanceReminderModal === "function"
+  ) {
+    maybeShowTasmeeaAttendanceReminderModal();
+  }
 }
 
-// بناء بطاقة الطالبة المنسدلة
+// عنوان العمود الإضافي الفارغ (بين "عدد الصفحات الباقي" و"ملاحظات") في كشف
+// المرحليات وتقريره - يسجّله المعلمة أو المديرة
+const KASHF_DETAIL_LABEL = "المرحلية";
+
+// كشف المرحليات: متابعة عدد الصفحات الباقية على كل طالبة حتى يُتم حفظ المرحلية
+// (جزئين)، تعبئته مفتوحة دائماً للمعلمة وغير مرتبطة بيوم أو أسبوع محدد
+function renderTasmeeaKashfStudents() {
+  const circleId = document.getElementById("kashf-circle-select")?.value;
+  const container = document.getElementById("kashf-students-container");
+  if (!container) return;
+
+  const user = window.currentUser;
+  const isTeacher = user && user.role === "teacher";
+
+  if (isTeacher) {
+    const teacherObj = (window.appStore?.teachers || []).find(
+      (t) =>
+        t.userId === user.id ||
+        t.id === user.teacherId ||
+        t.id === user.id ||
+        t.phone === user.phone,
+    );
+    const teacherId = teacherObj ? teacherObj.id : user.teacherId || user.id;
+
+    const teacherCircles = (window.appStore?.circles || []).filter(
+      (c) =>
+        (Array.isArray(c.teacherIds) && c.teacherIds.includes(teacherId)) ||
+        c.teacherId === teacherId,
+    );
+    const teacherCircleIds = teacherCircles.map((c) => c.id);
+
+    if (circleId && !teacherCircleIds.includes(circleId)) {
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <h3>غير مصرح لكِ بالوصول</h3>
+          <p class="text-muted">هذه الحلقة غير مسندة لكِ حالياً.</p>
+        </div>
+      `;
+      return;
+    }
+  }
+
+  if (!circleId) {
+    container.innerHTML = `
+      <div class="empty-state-card">
+        <h3>اختاري الحلقة</h3>
+        <p class="text-muted">قومي باختيار الحلقة لعرض كشف المرحليات الخاص بطلابها</p>
+      </div>
+    `;
+    return;
+  }
+
+  const circleStudents = (window.appStore.students || [])
+    .filter((s) => studentInCircle(s, circleId) && s.status === "active")
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
+
+  if (circleStudents.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state-card">
+        <h3>لا يوجد طالبات في هذه الحلقة</h3>
+        <p class="text-muted">يمكنكِ إضافة طالبات للحلقة من شاشة إدارة الدار</p>
+      </div>
+    `;
+    return;
+  }
+
+  const isAdminUser = user && user.role === "admin";
+
+  let rows = "";
+  circleStudents.forEach((student, index) => {
+    const entry =
+      (window.appStore.tasmeeaKashf || []).find(
+        (k) => k.studentId === student.id,
+      ) || {};
+
+    const remainingVal =
+      entry.remainingPages === undefined || entry.remainingPages === null
+        ? ""
+        : entry.remainingPages;
+    const prevRemainingHtml =
+      entry.previousRemainingPages !== undefined &&
+      entry.previousRemainingPages !== null
+        ? `<div class="text-muted" style="font-size: 0.7rem; margin-top: 2px;">السابق: ${escapeHtml(String(entry.previousRemainingPages))}</div>`
+        : "";
+    const prevNotesHtml =
+      entry.previousNotes
+        ? `<div class="text-muted" style="font-size: 0.7rem; margin-top: 2px;">السابق: ${escapeHtml(entry.previousNotes)}</div>`
+        : "";
+
+    rows += `
+      <tr>
+        <td style="text-align: center; width: 40px;">${index + 1}</td>
+        <td style="font-weight: 700;">${escapeHtml(student.name)}</td>
+        <td>
+          <input
+            type="text"
+            class="form-control"
+            value="${escapeHtml(entry.detail || "")}"
+            placeholder="${KASHF_DETAIL_LABEL}"
+            onchange="saveKashfField('${student.id}', '${circleId}', 'detail', this.value)"
+          />
+        </td>
+        <td style="width: 140px;">
+          <input
+            type="number"
+            min="0"
+            class="form-control"
+            value="${remainingVal}"
+            placeholder="عدد الصفحات"
+            onchange="saveKashfField('${student.id}', '${circleId}', 'remainingPages', this.value)"
+          />
+          ${prevRemainingHtml}
+        </td>
+        <td>
+          <input
+            type="text"
+            class="form-control"
+            value="${escapeHtml(entry.notes || "")}"
+            placeholder="ملاحظات"
+            onchange="saveKashfField('${student.id}', '${circleId}', 'notes', this.value)"
+          />
+          ${prevNotesHtml}
+        </td>
+        ${
+          isAdminUser
+            ? `<td style="width: 60px; text-align: center;">
+          <button class="btn btn-danger btn-sm" title="حذف بيانات هذا الطالبة من الكشف" onclick="deleteKashfEntry('${student.id}')"></button>
+        </td>`
+            : ""
+        }
+      </tr>
+    `;
+  });
+
+  // حقول الكشف تُحفظ عند مغادرة الحقل (onchange): إعادة الرسم بعد المزامنة أثناء الكتابة
+  // كانت تمسح ما يُكتب ولم يُحفظ بعد؛ يُحفظ الحقل المفتوح حالياً (قيمته ومكان المؤشر) فقط
+  const kashfRenderKey = `${circleId}`;
+  let kashfFocus = null;
+  if (container.dataset.renderKey === kashfRenderKey) {
+    const oldFields = [...container.querySelectorAll("input, select")];
+    const idx = oldFields.indexOf(document.activeElement);
+    if (idx >= 0) {
+      kashfFocus = {
+        idx,
+        count: oldFields.length,
+        value: oldFields[idx].value,
+        start: oldFields[idx].selectionStart,
+        end: oldFields[idx].selectionEnd,
+      };
+    }
+  }
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width: 40px;">م</th>
+              <th>اسم الطالبة</th>
+              <th>${KASHF_DETAIL_LABEL}</th>
+              <th style="width: 140px;">عدد الصفحات الباقي</th>
+              <th>ملاحظات</th>
+              ${isAdminUser ? '<th style="width: 60px;">حذف</th>' : ""}
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  container.dataset.renderKey = kashfRenderKey;
+
+  if (kashfFocus) {
+    const newFields = [...container.querySelectorAll("input, select")];
+    const target = newFields[kashfFocus.idx];
+    if (target && newFields.length === kashfFocus.count) {
+      target.value = kashfFocus.value;
+      target.focus({ preventScroll: true });
+      try {
+        if (kashfFocus.start !== null && kashfFocus.start !== undefined)
+          target.setSelectionRange(kashfFocus.start, kashfFocus.end);
+      } catch (e) {}
+    }
+  }
+}
+
+// حذف بيانات كشف المرحليات لطالبة واحد (متاح للمديرة فقط من واجهة العرض) - يعيد
+// الصف لحالته الفارغة الأصلية دون التأثير على بقية طالبات الحلقة
+window.deleteKashfEntry = function (studentId) {
+  const user = window.currentUser;
+  if (!user || user.role !== "admin") {
+    alert("⚠️ هذه الخاصية متاحة لمديرة الدار فقط.");
+    return;
+  }
+  if (!confirm("هل أنتِ متأكدة من حذف بيانات هذا الطالبة من كشف المرحليات؟"))
+    return;
+
+  // يُفرَّغ الصف بدل حذف المستند: الحذف النهائي كان يمنع حفظ أي بيانات لهذا الطالبة بعده إلى الأبد
+  const existing =
+    (window.appStore.tasmeeaKashf || []).find(
+      (k) => k.studentId === studentId,
+    ) || null;
+  const student = (window.appStore.students || []).find(
+    (s) => s.id === studentId,
+  );
+  const cleared = {
+    id: existing ? existing.id : kashfDocIdFor(studentId),
+    studentId,
+    circleId: (existing && existing.circleId) || (student && student.circleId) || "",
+    remainingPages: null,
+    notes: "",
+    detail: "",
+    previousRemainingPages: null,
+    previousNotes: "",
+    updatedByName: user ? user.name || user.username || "" : "",
+    updatedByRole: user ? user.role : "",
+  };
+  if (!window.appStore.tasmeeaKashf) window.appStore.tasmeeaKashf = [];
+  const idx = window.appStore.tasmeeaKashf.findIndex(
+    (k) => k.studentId === studentId,
+  );
+  if (idx >= 0) window.appStore.tasmeeaKashf[idx] = cleared;
+  else window.appStore.tasmeeaKashf.push(cleared);
+  saveToCloud("tasmeeaKashf", cleared.id, cleared);
+  if (typeof showQuickSaveConfirmation === "function") {
+    showQuickSaveConfirmation("🗑️ تم تفريغ بيانات الطالبة");
+  }
+  renderTasmeeaKashfStudents();
+};
+
+// استخراج/طباعة تقرير كشف المرحليات لنفس الحلقة المختارة، مباشرة من شاشة الكشف
+// نفسها (متاح للمديرة فقط) - يستخدم محرك التقارير المشترك (reports.js) بنفس
+// التصميم والترويسة والتذييل المستخدمين في بقية التقارير، دون مغادرة الشاشة
+window.printKashfPageReport = function () {
+  const user = window.currentUser;
+  if (!user || user.role !== "admin") {
+    alert("⚠️ هذه الخاصية متاحة لمديرة الدار فقط.");
+    return;
+  }
+  const circleId = document.getElementById("kashf-circle-select")?.value;
+  if (!circleId) {
+    alert("⚠️ يرجى اختيار الحلقة أولاً.");
+    return;
+  }
+
+  const reportCircleSelect = document.getElementById("report-circle-select");
+  const reportTypeSelect = document.getElementById("report-type-select");
+  if (!reportCircleSelect || !reportTypeSelect) return;
+
+  reportCircleSelect.value = circleId;
+  reportTypeSelect.value = "tasmeea_kashf";
+  if (typeof handleReportTypeChange === "function") handleReportTypeChange();
+  if (typeof generateReport === "function") generateReport();
+  if (typeof printOfficialReport === "function") printOfficialReport();
+};
+
+// حفظ حقل واحد من كشف المرحليات لطالبة محدد، مع الاحتفاظ بالقيمة السابقة (قبل هذا
+// التعديل) لغرض المتابعة - بدون التأثير على بقية حقول الكشف الخاصة بنفس الطالبة
+// معرّف كشف الطالبة: الثابت المعتاد، إلا إذا كان قد حُذف نهائياً سابقاً (بالطريقة القديمة) فيُستعمل
+// معرّف جديد، وإلا اختفت البيانات الجديدة من كل الأجهزة
+function kashfDocIdFor(studentId) {
+  const base = `kashf_${studentId}`;
+  if (
+    typeof isDocTombstoned === "function" &&
+    isDocTombstoned("tasmeeaKashf", base)
+  ) {
+    return `${base}_r2`;
+  }
+  return base;
+}
+
+// كشف جديد على هذا الجوال: يُتحقق من الخادم أيضاً (قراءة واحدة) أن المعرّف المعتاد لم يُحذف نهائياً
+// سابقاً، حتى تكتب كل الأجهزة في المستند نفسه
+const kashfIdLookups = new Map();
+function resolveKashfDocId(studentId) {
+  const local = kashfDocIdFor(studentId);
+  if (local !== `kashf_${studentId}`) return Promise.resolve(local);
+  if (kashfIdLookups.has(studentId)) return kashfIdLookups.get(studentId);
+  const p = (async () => {
+    try {
+      if (
+        typeof isFirebaseOnline !== "undefined" &&
+        isFirebaseOnline &&
+        typeof dbFirestore !== "undefined" &&
+        dbFirestore
+      ) {
+        const tomb = await Promise.race([
+          dbFirestore
+            .collection("deletedTombstones")
+            .doc(`tasmeeaKashf__kashf_${studentId}`)
+            .get(),
+          new Promise((r) => setTimeout(() => r(null), 4000)),
+        ]);
+        if (tomb && tomb.exists) return `kashf_${studentId}_r2`;
+      }
+    } catch (e) {}
+    return local;
+  })();
+  kashfIdLookups.set(studentId, p);
+  p.finally(() => kashfIdLookups.delete(studentId));
+  return p;
+}
+
+window.saveKashfField = async function (studentId, circleId, field, rawValue) {
+  const known = (window.appStore.tasmeeaKashf || []).find(
+    (k) => k.studentId === studentId,
+  );
+  const newKashfId = known && known.id ? null : await resolveKashfDocId(studentId);
+  const user = window.currentUser;
+  const existing =
+    (window.appStore.tasmeeaKashf || []).find(
+      (k) => k.studentId === studentId,
+    ) || {};
+
+  const value =
+    field === "remainingPages"
+      ? rawValue === ""
+        ? null
+        : Number(rawValue)
+      : rawValue;
+
+  const entry = {
+    id: existing.id || newKashfId || kashfDocIdFor(studentId),
+    studentId,
+    circleId,
+    remainingPages:
+      existing.remainingPages === undefined ? null : existing.remainingPages,
+    notes: existing.notes || "",
+    detail: existing.detail || "",
+    previousRemainingPages:
+      existing.previousRemainingPages === undefined
+        ? null
+        : existing.previousRemainingPages,
+    previousNotes: existing.previousNotes || "",
+    updatedAt: Date.now(),
+    updatedByName: user ? user.name || user.username || "" : "",
+    updatedByRole: user ? user.role : "",
+  };
+
+  if (field === "remainingPages") {
+    entry.previousRemainingPages =
+      existing.remainingPages === undefined ? null : existing.remainingPages;
+    entry.remainingPages = value;
+  } else if (field === "notes") {
+    entry.previousNotes = existing.notes || "";
+    entry.notes = value;
+  } else if (field === "detail") {
+    entry.detail = value;
+  }
+
+  if (!window.appStore.tasmeeaKashf) window.appStore.tasmeeaKashf = [];
+  const idx = window.appStore.tasmeeaKashf.findIndex(
+    (k) => k.studentId === studentId,
+  );
+  if (idx >= 0) window.appStore.tasmeeaKashf[idx] = entry;
+  else window.appStore.tasmeeaKashf.push(entry);
+
+  const patch = {
+    id: entry.id,
+    studentId,
+    circleId,
+    updatedByName: entry.updatedByName,
+    updatedByRole: entry.updatedByRole,
+  };
+  if (field === "remainingPages") {
+    patch.remainingPages = entry.remainingPages;
+    patch.previousRemainingPages = entry.previousRemainingPages;
+  } else if (field === "notes") {
+    patch.notes = entry.notes;
+    patch.previousNotes = entry.previousNotes;
+  } else if (field === "detail") {
+    patch.detail = entry.detail;
+  }
+  saveToCloud("tasmeeaKashf", entry.id, patch);
+  if (typeof showQuickSaveConfirmation === "function") {
+    showQuickSaveConfirmation("✅ تم حفظ التعديل");
+  }
+  renderTasmeeaKashfStudents();
+};
+
 function buildStudentAccordionCard(
   student,
   record,
@@ -177,25 +827,21 @@ function buildStudentAccordionCard(
 ) {
   const ratings = ["ممتاز", "جيد جداً", "جيد", "يعيد"];
 
-  const buildRatingSelect = (currentVal, name) => {
+  const buildRatingSelect = (currentVal, name, extraAttr = "") => {
     let opts = '<option value="">— التقدير —</option>';
     ratings.forEach((r) => {
       const selected = currentVal === r ? "selected" : "";
       opts += `<option value="${r}" ${selected}>${r}</option>`;
     });
-    return `<select class="form-control" name="${name}" style="font-weight: 700; background: #fff;">${opts}</select>`;
+    return `<select class="form-control" name="${name}" style="font-weight: 700; background: var(--bg-card);" ${extraAttr}>${opts}</select>`;
   };
 
   const isSaved = Boolean(record.id);
   const user = window.currentUser;
-  const isTeacher = user && user.role === "teacher";
   const isAdmin = user && user.role === "admin";
-  const isWorkday = isOfficialWorkdayTasmeea(currentDateVal);
 
-  let currentAtt = attRecord.status || "";
-  if (!currentAtt && isWorkday) {
-    currentAtt = "absent";
-  }
+  // الحالة تكون غير محددة افتراضياً حتى يسجل المعلمة أي طالبة
+  const currentAtt = attRecord.status || "";
 
   const initialHifz = getCarriedForwardLessonValue(
     student.id,
@@ -216,21 +862,61 @@ function buildStudentAccordionCard(
     "nextTilawa",
   );
 
-  // قائمة التحضير السريع: نفس الخيارات الأربعة كاملة للمعلمة والمديرة معاً
-  // (حاضرة/غائبة/متأخرة/مستأذنة) بدون أي تفريق في الصلاحية بينهما
-  const quickAttOptions = `
-      <option value="" ${currentAtt === "" ? "selected" : ""}>— غير محدد —</option>
-      <option value="present" ${currentAtt === "present" ? "selected" : ""}>🟢 حاضرة</option>
-      <option value="absent" ${currentAtt === "absent" ? "selected" : ""}>🔴 غائبة</option>
-      <option value="late" ${currentAtt === "late" ? "selected" : ""}>🟡 متأخرة</option>
-      <option value="excused" ${currentAtt === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
-    `;
+  // زر "متوقف" بجانب زر الاعتماد لكل قسم. القسم المتوقف في هذا اليوم: خاناته معطّلة وتعرض
+  // آخر مقرر للعلم فقط، ولا يلغي التوقف إلا المديرة
+  const isStoppedToday = (section) =>
+    record[window.TASMEEA_SECTION_FIELDS[section].stopped] === true;
+  const stopDis = (section) => (isStoppedToday(section) ? "disabled" : "");
+  const stoppedBanner = (section, carried) =>
+    isStoppedToday(section)
+      ? `<div style="background:#fff3e0; border:1px solid #ef6c00; color:#e65100; border-radius:6px; padding:6px 8px; font-weight:800; font-size:0.82rem; margin-bottom:0.5rem;">متوقف في هذا اليوم${carried ? ` — آخر مقرر: ${escapeHtml(carried)}` : ""}</div>`
+      : "";
+  const sectionButtons = (section, approveLabel) => {
+    if (isStoppedToday(section)) {
+      return isAdmin
+        ? `<button type="button" class="btn btn-danger btn-sm" style="width: 100%;" onclick="cancelTasmeeaStop('${student.id}', '${section}')">إلغاء التوقف</button>`
+        : `<div class="text-muted" style="font-size:0.78rem; text-align:center;">إلغاء التوقف متاح للمديرة فقط</div>`;
+    }
+    return `
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-success btn-sm" style="flex: 1 1 140px;" onclick="saveTasmeeaSection('${student.id}', '${section}')">${approveLabel}</button>
+                <button type="button" class="btn btn-sm" style="flex: 0 0 auto; background:#ef6c00; color:#fff; font-weight:800;" onclick="stopTasmeeaSection('${student.id}', '${section}')">متوقف</button>
+              </div>
+              ${isAdmin ? `<button type="button" class="btn btn-danger btn-sm mt-1" style="width: 100%;" onclick="cancelTasmeeaSection('${student.id}', '${section}')">إلغاء الاعتماد</button>` : ""}`;
+  };
+
+  // المعلمة: ثلاث حالات فقط (غير محدد/حاضرة/غائبة)، ولا يقدر يعدّل حالة سبق تسجيلها
+  // (القائمة تُقفَل بعدها). المديرة: كل الحالات الأربع دائماً وقابلة للتعديل دوماً
+  const isLockedForTeacher = !isAdmin && currentAtt !== "";
+  let quickAttOptions;
+  if (isAdmin) {
+    quickAttOptions = `
+    <option value="" ${currentAtt === "" ? "selected" : ""}>— غير محدد —</option>
+    <option value="present" ${currentAtt === "present" ? "selected" : ""}>🟢 حاضرة</option>
+    <option value="late" ${currentAtt === "late" ? "selected" : ""}>🟡 متأخرة</option>
+    <option value="absent" ${currentAtt === "absent" ? "selected" : ""}>🔴 غائبة</option>
+    <option value="excused" ${currentAtt === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
+  `;
+  } else {
+    quickAttOptions = `
+    <option value="" ${currentAtt === "" ? "selected" : ""}>— غير محدد —</option>
+    <option value="present" ${currentAtt === "present" ? "selected" : ""}>🟢 حاضرة</option>
+    <option value="absent" ${currentAtt === "absent" ? "selected" : ""}>🔴 غائبة</option>
+  `;
+    // المعلمة مقيَّد باختيار 3 حالات فقط، لكن لو كانت الحالة الفعلية محدَّدة من
+    // المديرة بقيمة خارج هذه الثلاث (متأخرة/مستأذنة) يجب أن تظهر له كما هي فعلاً
+    if (currentAtt === "late") {
+      quickAttOptions += `<option value="late" selected>🟡 متأخرة</option>`;
+    } else if (currentAtt === "excused") {
+      quickAttOptions += `<option value="excused" selected>🔵 مستأذنة</option>`;
+    }
+  }
 
   return `
     <div class="card mb-3" style="border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden;" id="tasmeea-card-${student.id}">
-
+      
       <!-- شريط الطالبة الرئيسي -->
-      <div class="card-header flex-between p-3" style="background: #fbf8ff; cursor: pointer;" onclick="toggleTasmeeaAccordion('${student.id}')">
+      <div class="card-header flex-between p-3" style="background: var(--bg-soft-panel); cursor: pointer;" onclick="toggleTasmeeaAccordion('${student.id}')">
         <div class="flex-align-gap" style="flex: 1;">
           <span class="avatar-sm" style="background: var(--primary-brown); color:#fff; border-radius:50%; width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center; font-weight:bold; font-size:0.85rem;">
             ${index}
@@ -240,14 +926,14 @@ function buildStudentAccordionCard(
               ${escapeHtml(student.name)}
             </h3>
             <small class="text-muted">
-              ${isSaved ? '<span style="color:#2e7d32; font-weight:700;">🟢 تم رصد التسميع</span>' : "⚪ لم يُرصد التسميع بعد"}
-              ${isAdmin ? '<span class="badge" style="background:var(--accent-plum); color:#fff; margin-right:4px; font-size:0.72rem;">تعديل المديرة</span>' : ""}
+              ${isTasmeeaRecordRecited(record) ? '<span style="color:#2e7d32; font-weight:700;">🟢 تم رصد التسميع</span>' : isSaved ? '<span style="color:#8d6e63; font-weight:700;">ملاحظات فقط، لم يُرصد التسميع</span>' : "⚪ لم يُرصد التسميع بعد"}
+              ${isAdmin ? '<span class="badge" style="background:#805333; color:#fff; margin-right:4px; font-size:0.72rem;">تعديل المديرة</span>' : ""}
             </small>
           </div>
         </div>
 
         <div class="flex-align-gap" onclick="event.stopPropagation();">
-          <select class="form-control" style="width: auto; min-width: 135px; font-weight: 700;" onchange="saveQuickAttendance('${student.id}', this.value)">
+          <select class="form-control" style="width: auto; min-width: 135px; font-weight: 700;" onchange="saveQuickAttendance('${student.id}', this.value)" ${isLockedForTeacher ? 'disabled title="لا يمكن تعديل حالة مسجّلة مسبقاً - متاح لمديرة الدار فقط"' : ""}>
             ${quickAttOptions}
           </select>
 
@@ -258,84 +944,87 @@ function buildStudentAccordionCard(
       </div>
 
       <!-- تفاصيل التسميع وتعديل المقررات المتاحة للمديرة والمعلمة -->
-      <div id="tasmeea-details-${student.id}" style="display: none; padding: 1.25rem; border-top: 1px solid var(--border-color); background: #ffffff;">
+      <div id="tasmeea-details-${student.id}" style="display: none; padding: 1.25rem; border-top: 1px solid var(--border-color); background: var(--bg-card);">
         <form onsubmit="saveStudentTasmeea(event, '${student.id}')">
           <div class="tasmeea-sections-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem;">
-
-            <!-- 1. الحفظ الجديد (اليوم وغداً معاً كعمود واحد مستقل) -->
-            <div class="tasmeea-section-box p-3" style="background: #fbf8ff; border: 1px solid var(--border-color); border-radius: 8px;">
-              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">📖 الحفظ الجديد</h4>
+            
+            <!-- 1. الدرس الجديد -->
+            <div class="tasmeea-section-box p-3" style="background: var(--bg-soft-panel); border: 1px solid var(--border-color); border-radius: 8px;">
+              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">الدرس الجديد</h4>
+              ${stoppedBanner("hifz", initialHifz)}
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">مقرر اليوم</label>
-                <input type="text" class="form-control" name="hifz_surah" value="${escapeHtml(initialHifz)}" placeholder="مثال: البقرة (1-15)">
+                <input type="text" class="form-control" name="hifz_surah" value="${escapeHtml(initialHifz)}" ${stopDis("hifz")} placeholder="مثال: البقرة (1-15)">
               </div>
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">التقدير</label>
-                ${buildRatingSelect(record.hifzRating, "hifz_rating")}
+                ${buildRatingSelect(record.hifzRating, "hifz_rating", stopDis("hifz"))}
               </div>
-              <div class="form-group mb-2" style="border-top: 2px dashed var(--accent-gold-dark); background: linear-gradient(135deg, var(--accent-gold-light) 0%, #fdf4ff 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
-                <label style="font-size: 0.82rem; color: var(--accent-plum-dark); font-weight: 800;">📌 مقرر الغد</label>
-                <input type="text" class="form-control" name="next_hifz" value="${escapeHtml(record.nextHifz)}" placeholder="مثال: سورة البقرة (16-30)">
+              <div class="form-group mb-2" style="border-top: 2px dashed #ef6c00; background: linear-gradient(135deg, #fff3e0 0%, #ffebee 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
+                <label style="font-size: 0.82rem; color: #d84315; font-weight: 800;">مقرر الغد</label>
+                <input type="text" class="form-control" name="next_hifz" value="${escapeHtml(record.nextHifz)}" ${stopDis("hifz")} placeholder="مثال: سورة البقرة (16-30)">
               </div>
-              <button type="button" class="btn btn-success btn-sm" style="width: 100%;" onclick="saveTasmeeaSection('${student.id}', 'hifz')">✅ اعتماد الحفظ الجديد (اليوم والغد)</button>
-              ${isAdmin ? `<button type="button" class="btn btn-danger btn-sm mt-1" style="width: 100%;" onclick="cancelTasmeeaSection('${student.id}', 'hifz')">↩️ إلغاء الاعتماد</button>` : ""}
+              ${sectionButtons("hifz", "✅ اعتماد الدرس الجديد (اليوم والغد)")}
             </div>
 
-            <!-- 2. المراجعة (اليوم وغداً معاً كعمود واحد مستقل) -->
-            <div class="tasmeea-section-box p-3" style="background: #fbf8ff; border: 1px solid var(--border-color); border-radius: 8px;">
-              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">🔄 المراجعة</h4>
+            <!-- 2. المراجعة -->
+            <div class="tasmeea-section-box p-3" style="background: var(--bg-soft-panel); border: 1px solid var(--border-color); border-radius: 8px;">
+              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">المراجعة</h4>
+              ${stoppedBanner("murajaa", initialMurajaa)}
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">مقرر اليوم</label>
-                <input type="text" class="form-control" name="murajaa_surah" value="${escapeHtml(initialMurajaa)}" placeholder="مثال: سورة يس كاملة">
+                <input type="text" class="form-control" name="murajaa_surah" value="${escapeHtml(initialMurajaa)}" ${stopDis("murajaa")} placeholder="مثال: سورة يس كاملة">
               </div>
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">التقدير</label>
-                ${buildRatingSelect(record.murajaaRating, "murajaa_rating")}
+                ${buildRatingSelect(record.murajaaRating, "murajaa_rating", stopDis("murajaa"))}
               </div>
-              <div class="form-group mb-2" style="border-top: 2px dashed var(--accent-gold-dark); background: linear-gradient(135deg, var(--accent-gold-light) 0%, #fdf4ff 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
-                <label style="font-size: 0.82rem; color: var(--accent-plum-dark); font-weight: 800;">📌 مقرر الغد</label>
-                <input type="text" class="form-control" name="next_murajaa" value="${escapeHtml(record.nextMurajaa)}" placeholder="مثال: سورة الكهف كاملة">
+              <div class="form-group mb-2" style="border-top: 2px dashed #ef6c00; background: linear-gradient(135deg, #fff3e0 0%, #ffebee 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
+                <label style="font-size: 0.82rem; color: #d84315; font-weight: 800;">مقرر الغد</label>
+                <input type="text" class="form-control" name="next_murajaa" value="${escapeHtml(record.nextMurajaa)}" ${stopDis("murajaa")} placeholder="مثال: سورة الكهف كاملة">
               </div>
-              <button type="button" class="btn btn-success btn-sm" style="width: 100%;" onclick="saveTasmeeaSection('${student.id}', 'murajaa')">✅ اعتماد المراجعة (اليوم والغد)</button>
-              ${isAdmin ? `<button type="button" class="btn btn-danger btn-sm mt-1" style="width: 100%;" onclick="cancelTasmeeaSection('${student.id}', 'murajaa')">↩️ إلغاء الاعتماد</button>` : ""}
+              ${sectionButtons("murajaa", "✅ اعتماد المراجعة (اليوم والغد)")}
             </div>
 
-            <!-- 3. التلاوة (اليوم وغداً معاً كعمود واحد مستقل) -->
-            <div class="tasmeea-section-box p-3" style="background: #fbf8ff; border: 1px solid var(--border-color); border-radius: 8px;">
-              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">🎧 التلاوة</h4>
+            <!-- 3. التلاوة -->
+            <div class="tasmeea-section-box p-3" style="background: var(--bg-soft-panel); border: 1px solid var(--border-color); border-radius: 8px;">
+              <h4 style="font-weight: 800; color: var(--primary-brown); margin-bottom: 0.6rem;">التلاوة</h4>
+              ${stoppedBanner("tilawa", initialTilawa)}
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">مقرر اليوم</label>
-                <input type="text" class="form-control" name="tilawa_surah" value="${escapeHtml(initialTilawa)}" placeholder="مثال: آل عمران (1-20)">
+                <input type="text" class="form-control" name="tilawa_surah" value="${escapeHtml(initialTilawa)}" ${stopDis("tilawa")} placeholder="مثال: آل عمران (1-20)">
               </div>
               <div class="form-group mb-2">
                 <label style="font-size: 0.82rem;">التقدير</label>
-                ${buildRatingSelect(record.tilawaRating, "tilawa_rating")}
+                ${buildRatingSelect(record.tilawaRating, "tilawa_rating", stopDis("tilawa"))}
               </div>
-              <div class="form-group mb-2" style="border-top: 2px dashed var(--accent-gold-dark); background: linear-gradient(135deg, var(--accent-gold-light) 0%, #fdf4ff 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
-                <label style="font-size: 0.82rem; color: var(--accent-plum-dark); font-weight: 800;">📌 مقرر الغد</label>
-                <input type="text" class="form-control" name="next_tilawa" value="${escapeHtml(record.nextTilawa)}" placeholder="مثال: سورة النساء (1-10)">
+              <div class="form-group mb-2" style="border-top: 2px dashed #ef6c00; background: linear-gradient(135deg, #fff3e0 0%, #ffebee 100%); border-radius: 6px; padding: 0.5rem 0.6rem; margin-top: 0.5rem;">
+                <label style="font-size: 0.82rem; color: #d84315; font-weight: 800;">مقرر الغد</label>
+                <input type="text" class="form-control" name="next_tilawa" value="${escapeHtml(record.nextTilawa)}" ${stopDis("tilawa")} placeholder="مثال: سورة النساء (1-10)">
               </div>
-              <button type="button" class="btn btn-success btn-sm" style="width: 100%;" onclick="saveTasmeeaSection('${student.id}', 'tilawa')">✅ اعتماد التلاوة (اليوم والغد)</button>
-              ${isAdmin ? `<button type="button" class="btn btn-danger btn-sm mt-1" style="width: 100%;" onclick="cancelTasmeeaSection('${student.id}', 'tilawa')">↩️ إلغاء الاعتماد</button>` : ""}
+              ${sectionButtons("tilawa", "✅ اعتماد التلاوة (اليوم والغد)")}
             </div>
 
           </div>
 
-          <!-- الملاحظات: خانة للطالبة وولية الأمر وخانة للمديرة -->
+          <!-- الملاحظات -->
           <div class="form-row mt-3">
             <div class="form-group flex-1">
-              <label style="font-size: 0.85rem; font-weight: 700;">💬 توجيه وملاحظة للطالبة وولية الأمر:</label>
+              <label style="font-size: 0.85rem; font-weight: 700;">توجيه وملاحظة للطالبة وولي الأمر:</label>
               <input type="text" class="form-control" name="student_notes" value="${escapeHtml(record.studentNotes)}" placeholder="أحسنتِ الترتيل، يُرجى التركيز على الغنة...">
             </div>
             <div class="form-group flex-1">
-              <label style="font-size: 0.85rem; font-weight: 700; color: var(--primary-brown);">📝 ملاحظة موجهة للإدارة / مديرة الدار:</label>
-              <input type="text" class="form-control" name="admin_notes" value="${escapeHtml(record.adminNotes)}" placeholder="اكتبي ملاحظة خاصة موجهة لمديرة الدار بخصوص الطالبة...">
+              <label style="font-size: 0.85rem; font-weight: 700; color: var(--primary-brown);">ملاحظة موجهة للإدارة:</label>
+              <input type="text" class="form-control" name="admin_notes" value="${escapeHtml(record.adminNotes)}" placeholder="اكتبي ملاحظة خاصة موجهة للمديرة بخصوص الطالبة...">
             </div>
           </div>
 
-          <!-- زر الحفظ والاعتماد الشامل (يحفظ كل الأقسام والملاحظات وخطة الغد دفعة واحدة) -->
+          <!-- زر الحفظ والاعتماد -->
           <div class="mt-3 text-left" style="display: flex; justify-content: flex-end;">
-            <button type="submit" class="btn btn-primary">💾 اعتماد الملاحظات</button>
+            <div style="text-align: left;">
+              <button type="submit" class="btn btn-primary">حفظ الملاحظات</button>
+              <div class="text-muted" style="font-size: 0.75rem; margin-top: 4px;">يحفظ الملاحظات وما عدّلته بيدك فقط. لاعتماد قسم استخدمي زر «اعتماد» الخاص به.</div>
+            </div>
           </div>
         </form>
       </div>
@@ -350,13 +1039,28 @@ function toggleTasmeeaAccordion(studentId) {
 
   const isHidden =
     details.style.display === "none" || details.style.display === "";
+
+  // فتح طالبة يُغلق شريط الطالبة المفتوح قبله (ما كُتب فيه يبقى محفوظاً في مكانه ولا يُمسح)
+  if (isHidden) {
+    document
+      .querySelectorAll('#tasmeea-students-container [id^="tasmeea-details-"]')
+      .forEach((other) => {
+        if (other === details || other.style.display !== "block") return;
+        other.style.display = "none";
+        const otherArrow = document.getElementById(
+          other.id.replace("tasmeea-details-", "tasmeea-arrow-"),
+        );
+        if (otherArrow) otherArrow.textContent = "▼";
+      });
+  }
+
   details.style.display = isHidden ? "block" : "none";
   if (arrow) {
     arrow.textContent = isHidden ? "▲" : "▼";
   }
 }
 
-// التحضير السريع مع توثيق العملية في سجل المعلمات
+// التحضير السريع: تفعيل تغييب غير المحضرين تلقائياً فور تحضير أول طالبة
 function saveQuickAttendance(studentId, status) {
   const dateVal = document.getElementById("tasmeea-date-select")?.value;
   const circleId = document.getElementById("tasmeea-circle-select")?.value;
@@ -374,6 +1078,31 @@ function saveQuickAttendance(studentId, status) {
   if (!window.appStore.attendance) window.appStore.attendance = [];
 
   let record = window.appStore.attendance.find((a) => a.id === recordId);
+
+  if (isTeacher) {
+    if (status !== "" && status !== "present" && status !== "absent") {
+      alert("⚠️ المعلمة تسجّل فقط (حاضرة) أو (غائبة).");
+      renderTasmeeaStudents();
+      return;
+    }
+    if (record && record.status && record.status !== "") {
+      alert(
+        "⚠️ لا يمكن تعديل حالة حضور مسجّلة مسبقاً - هذا متاح لمديرة الدار فقط.",
+      );
+      renderTasmeeaStudents();
+      return;
+    }
+  }
+
+  if (
+    record &&
+    typeof record.status !== "undefined" &&
+    record.status !== status &&
+    typeof window.logAttendanceHistorySnapshot === "function"
+  ) {
+    window.logAttendanceHistorySnapshot(record, user);
+  }
+
   if (!record) {
     record = {
       id: recordId,
@@ -393,11 +1122,23 @@ function saveQuickAttendance(studentId, status) {
   }
 
   if (typeof saveToCloud === "function") {
-    saveToCloud("attendance", record.id, record);
+    // الحالة فقط، لا نسخة الجوال كاملة ولا الملاحظة الافتراضية (حتى لا تُمسح ملاحظة المديرة)
+    const attPatch = {
+      id: record.id,
+      studentId: record.studentId,
+      circleId: record.circleId,
+      date: record.date,
+      status: record.status,
+      updatedBy: record.updatedBy,
+    };
+    saveToCloud("attendance", record.id, attPatch);
   }
+
   if (typeof saveLocalStore === "function") saveLocalStore();
 
-  // توثيق حركة التحضير في سجل العمليات
+  // تحديث فوري لكروت التسميع ليظهر التغييب التلقائي لبقية الطالبات مباشرة
+  renderTasmeeaStudents();
+
   if (typeof window.logTeacherActivity === "function") {
     const student = (window.appStore?.students || []).find(
       (s) => s.id === studentId,
@@ -418,13 +1159,13 @@ function saveQuickAttendance(studentId, status) {
     window.logTeacherActivity(
       "تحضير سريع",
       `رصد حضور الطالبة (${stuName}) كـ (${statusText}) بواسطة (${actorTitle})`,
-      user.name,
+      user?.name || actorTitle,
       getCircleNameTasmeea(circleId),
     );
   }
 }
 
-// اعتماد قسم واحد فقط (الحفظ الجديد / المراجعة / التلاوة) بشكل مستقل دون التأثير على باقي الأقسام
+// اعتماد قسم واحد فقط
 function saveTasmeeaSection(studentId, section) {
   const dateVal = document.getElementById("tasmeea-date-select")?.value;
   const circleId = document.getElementById("tasmeea-circle-select")?.value;
@@ -446,7 +1187,7 @@ function saveTasmeeaSection(studentId, section) {
       recordRating: "hifzRating",
       recordNext: "nextHifz",
       recordOrder: "hifzOrderAt",
-      label: "الحفظ الجديد",
+      label: "الدرس الجديد",
     },
     murajaa: {
       surahField: "murajaa_surah",
@@ -493,6 +1234,25 @@ function saveTasmeeaSection(studentId, section) {
   const recordId = `tasm_${studentId}_${dateVal}`;
 
   if (!window.appStore.tasmeea) window.appStore.tasmeea = [];
+  const stoppedRecord = window.appStore.tasmeea.find((t) => t.id === recordId);
+  const stopField = window.TASMEEA_SECTION_FIELDS[section].stopped;
+  if (stoppedRecord && stoppedRecord[stopField] === true) {
+    // القسم مسجّل "متوقف" اليوم: إلغاء التوقف للمديرة فقط
+    if (!isAdmin) {
+      alert(
+        `⚠️ (${cfg.label}) مسجّل متوقف في هذا اليوم، وإلغاء التوقف متاح للمديرة فقط.`,
+      );
+      return;
+    }
+    if (
+      !confirm(
+        `(${cfg.label}) مسجّل متوقف في هذا اليوم.\nهل تريدين إلغاء التوقف واعتماد المقرر؟`,
+      )
+    )
+      return;
+    stoppedRecord[stopField] = false;
+  }
+
   let record = window.appStore.tasmeea.find((t) => t.id === recordId);
   if (!record) {
     record = {
@@ -519,9 +1279,7 @@ function saveTasmeeaSection(studentId, section) {
   record[cfg.recordSurah] = surahVal;
   record[cfg.recordRating] = ratingVal;
   record[cfg.recordNext] = nextVal;
-  // وقت "أول اعتماد" لهذا القسم بعينه - يُسجَّل مرة واحدة فقط ولا يتغيّر أبداً بعد
-  // ذلك مهما عُدِّل القسم لاحقاً، حتى يبقى ترتيب "أول 15" في شاشة العرض ثابتاً طوال
-  // اليوم (لا يعتمد على وقت آخر تعديل، بل وقت أول اعتماد فعلي فقط)
+
   if (surahVal) {
     if (!record[cfg.recordOrder]) record[cfg.recordOrder] = Date.now();
   } else {
@@ -533,7 +1291,7 @@ function saveTasmeeaSection(studentId, section) {
   record.updatedAt = Date.now();
 
   if (typeof saveToCloud === "function") {
-    saveToCloud("tasmeea", record.id, record);
+    saveToCloud("tasmeea", record.id, tasmeeaSectionPatch(record, section));
   }
   if (typeof saveLocalStore === "function") saveLocalStore();
 
@@ -546,16 +1304,21 @@ function saveTasmeeaSection(studentId, section) {
     window.logTeacherActivity(
       `اعتماد ${cfg.label}`,
       `تم اعتماد (${cfg.label}) للطالبة (${stuName}) - اليوم: ${surahVal || "—"} (${ratingVal || "—"}) | الغد: ${nextVal || "—"} بواسطة (${actorTitle})`,
-      user.name,
+      user?.name || actorTitle,
       getCircleNameTasmeea(circleId),
     );
   }
 
+  markTasmeeaFieldsClean(studentId, [
+    cfg.surahField,
+    cfg.ratingField,
+    cfg.nextField,
+  ]);
   alert(`✅ تم اعتماد (${cfg.label}) لليوم والغد بنجاح!`);
   renderTasmeeaStudents();
 }
 
-// إلغاء اعتماد قسم مُعتمد سابقاً (اليوم والغد معاً) - متاح للمديرة فقط لتصحيح خطأ اعتماد سابق
+// إلغاء اعتماد قسم مُعتمد سابقاً
 function cancelTasmeeaSection(studentId, section) {
   const user = window.currentUser;
   if (!user || user.role !== "admin") {
@@ -568,9 +1331,27 @@ function cancelTasmeeaSection(studentId, section) {
   if (!dateVal || !circleId) return;
 
   const fieldMap = {
-    hifz: { recordSurah: "hifzSurah", recordRating: "hifzRating", recordNext: "nextHifz", recordOrder: "hifzOrderAt", label: "الحفظ الجديد" },
-    murajaa: { recordSurah: "murajaaSurah", recordRating: "murajaaRating", recordNext: "nextMurajaa", recordOrder: "murajaaOrderAt", label: "المراجعة" },
-    tilawa: { recordSurah: "tilawaSurah", recordRating: "tilawaRating", recordNext: "nextTilawa", recordOrder: "tilawaOrderAt", label: "التلاوة" },
+    hifz: {
+      recordSurah: "hifzSurah",
+      recordRating: "hifzRating",
+      recordNext: "nextHifz",
+      recordOrder: "hifzOrderAt",
+      label: "الدرس الجديد",
+    },
+    murajaa: {
+      recordSurah: "murajaaSurah",
+      recordRating: "murajaaRating",
+      recordNext: "nextMurajaa",
+      recordOrder: "murajaaOrderAt",
+      label: "المراجعة",
+    },
+    tilawa: {
+      recordSurah: "tilawaSurah",
+      recordRating: "tilawaRating",
+      recordNext: "nextTilawa",
+      recordOrder: "tilawaOrderAt",
+      label: "التلاوة",
+    },
   };
   const cfg = fieldMap[section];
   if (!cfg) return;
@@ -582,7 +1363,8 @@ function cancelTasmeeaSection(studentId, section) {
     return;
   }
 
-  if (!confirm(`هل أنتِ متأكدة من إلغاء اعتماد (${cfg.label}) لهذه الطالبة؟`)) return;
+  if (!confirm(`هل أنتِ متأكدة من إلغاء اعتماد (${cfg.label}) لهذا الطالب؟`))
+    return;
 
   record[cfg.recordSurah] = "";
   record[cfg.recordRating] = "";
@@ -594,7 +1376,7 @@ function cancelTasmeeaSection(studentId, section) {
   record.updatedAt = Date.now();
 
   if (typeof saveToCloud === "function") {
-    saveToCloud("tasmeea", record.id, record);
+    saveToCloud("tasmeea", record.id, tasmeeaSectionPatch(record, section));
   }
   if (typeof saveLocalStore === "function") saveLocalStore();
 
@@ -606,12 +1388,172 @@ function cancelTasmeeaSection(studentId, section) {
     window.logTeacherActivity(
       `إلغاء اعتماد ${cfg.label}`,
       `تم إلغاء اعتماد (${cfg.label}) للطالبة (${stuName}) بواسطة (المديرة)`,
-      user.name,
+      user?.name || "المديرة",
       getCircleNameTasmeea(circleId),
     );
   }
 
+  markTasmeeaFieldsClean(studentId, [
+    `${section}_surah`,
+    `${section}_rating`,
+    `next_${section}`,
+  ]);
   alert(`↩️ تم إلغاء اعتماد (${cfg.label}) بنجاح.`);
+  renderTasmeeaStudents();
+}
+
+// زر "متوقف" لقسم واحد في هذا اليوم فقط (المعلمة أو المديرة): لا يُكتب أي نص في خانة الدرس،
+// فيبقى آخر درس حقيقي هو المقرر ويُرحَّل كما هو، ولا يظهر التوقف في تقرير البداية والنهاية،
+// ويظهر لولي الأمر "متوقف" مع آخر مقرر. لا يمنع التميز. إلغاؤه للمديرة فقط
+function stopTasmeeaSection(studentId, section) {
+  const dateVal = document.getElementById("tasmeea-date-select")?.value;
+  const circleId = document.getElementById("tasmeea-circle-select")?.value;
+  if (!dateVal || !circleId) {
+    alert("⚠️ يرجى التأكد من اختيار الحلقة والتاريخ أولاً.");
+    return;
+  }
+  const cfg = window.TASMEEA_SECTION_FIELDS[section];
+  if (!cfg) return;
+
+  const user = window.currentUser;
+  const isAdmin = user && user.role === "admin";
+  const recordId = `tasm_${studentId}_${dateVal}`;
+  if (!window.appStore.tasmeea) window.appStore.tasmeea = [];
+  let record = window.appStore.tasmeea.find((t) => t.id === recordId);
+
+  if (record && record[cfg.stopped] === true) {
+    alert(`ℹ️ (${cfg.label}) مسجّل متوقف في هذا اليوم مسبقاً.`);
+    return;
+  }
+
+  const hasApproval =
+    record &&
+    ((record[cfg.surah] && !isTasmeeaStopText(record[cfg.surah])) ||
+      record[cfg.rating] ||
+      record[cfg.next]);
+  if (hasApproval) {
+    // المعلمة لا يلغي اعتماداً سابقاً (إلغاء الاعتماد للمديرة فقط)
+    if (!isAdmin) {
+      alert(
+        `⚠️ (${cfg.label}) معتمد في هذا اليوم، ولا يمكن تحويله إلى متوقف إلا من المديرة.`,
+      );
+      return;
+    }
+    if (
+      !confirm(
+        `(${cfg.label}) معتمد في هذا اليوم.\nتسجيله متوقفاً يلغي اعتماد اليوم لهذا القسم. متابعة؟`,
+      )
+    )
+      return;
+  } else if (
+    !confirm(`تسجيل (${cfg.label}) متوقفاً لهذا الطالبة في هذا اليوم؟`)
+  ) {
+    return;
+  }
+
+  if (!record) {
+    record = {
+      id: recordId,
+      studentId: studentId,
+      circleId: circleId,
+      date: dateVal,
+      hifzSurah: "",
+      hifzRating: "",
+      murajaaSurah: "",
+      murajaaRating: "",
+      tilawaSurah: "",
+      tilawaRating: "",
+      rating: "",
+      studentNotes: "",
+      adminNotes: "",
+      nextHifz: "",
+      nextMurajaa: "",
+      nextTilawa: "",
+    };
+    window.appStore.tasmeea.push(record);
+  }
+
+  record[cfg.surah] = "";
+  record[cfg.rating] = "";
+  record[cfg.next] = "";
+  record[cfg.order] = null;
+  record[cfg.stopped] = true;
+  record.rating =
+    record.hifzRating || record.murajaaRating || record.tilawaRating || "";
+  record.updatedBy = isAdmin ? "admin" : "teacher";
+  record.updatedAt = Date.now();
+
+  if (typeof saveToCloud === "function") {
+    saveToCloud("tasmeea", record.id, tasmeeaSectionPatch(record, section));
+  }
+  if (typeof saveLocalStore === "function") saveLocalStore();
+
+  if (typeof window.logTeacherActivity === "function") {
+    const student = (window.appStore?.students || []).find(
+      (s) => s.id === studentId,
+    );
+    const stuName = student ? student.name : "طالبة";
+    const actorTitle = isAdmin ? "المديرة" : "المعلمة";
+    window.logTeacherActivity(
+      `توقف ${cfg.label}`,
+      `تم تسجيل (${cfg.label}) متوقفاً للطالبة (${stuName}) بواسطة (${actorTitle})`,
+      user?.name || actorTitle,
+      getCircleNameTasmeea(circleId),
+    );
+  }
+
+  markTasmeeaFieldsClean(studentId, [
+    `${section}_surah`,
+    `${section}_rating`,
+    `next_${section}`,
+  ]);
+  alert(`⏸️ تم تسجيل (${cfg.label}) متوقفاً لهذا اليوم.`);
+  renderTasmeeaStudents();
+}
+
+// إلغاء التوقف (للمديرة فقط)
+function cancelTasmeeaStop(studentId, section) {
+  const user = window.currentUser;
+  if (!user || user.role !== "admin") {
+    alert("⚠️ إلغاء التوقف متاح للمديرة فقط.");
+    return;
+  }
+  const dateVal = document.getElementById("tasmeea-date-select")?.value;
+  const circleId = document.getElementById("tasmeea-circle-select")?.value;
+  if (!dateVal || !circleId) return;
+  const cfg = window.TASMEEA_SECTION_FIELDS[section];
+  if (!cfg) return;
+
+  const record = (window.appStore.tasmeea || []).find(
+    (t) => t.id === `tasm_${studentId}_${dateVal}`,
+  );
+  if (!record || record[cfg.stopped] !== true) {
+    alert("⚠️ هذا القسم غير مسجّل متوقفاً في هذا اليوم.");
+    return;
+  }
+  if (!confirm(`هل أنتِ متأكدة من إلغاء توقف (${cfg.label}) لهذا الطالب؟`))
+    return;
+
+  record[cfg.stopped] = false;
+  record.updatedBy = "admin";
+  record.updatedAt = Date.now();
+  if (typeof saveToCloud === "function") {
+    saveToCloud("tasmeea", record.id, tasmeeaSectionPatch(record, section));
+  }
+  if (typeof saveLocalStore === "function") saveLocalStore();
+
+  if (typeof window.logTeacherActivity === "function") {
+    const student = (window.appStore?.students || []).find(
+      (s) => s.id === studentId,
+    );
+    window.logTeacherActivity(
+      `إلغاء توقف ${cfg.label}`,
+      `تم إلغاء توقف (${cfg.label}) للطالبة (${student ? student.name : "طالبة"}) بواسطة (المديرة)`,
+      user?.name || "المديرة",
+      getCircleNameTasmeea(circleId),
+    );
+  }
+  alert(`↩️ تم إلغاء توقف (${cfg.label}).`);
   renderTasmeeaStudents();
 }
 
@@ -629,99 +1571,127 @@ function saveStudentTasmeea(e, studentId) {
 
   const user = window.currentUser;
   const isAdmin = user && user.role === "admin";
-
-  const hifzRating = form.elements["hifz_rating"]?.value || "";
-  const murajaaRating = form.elements["murajaa_rating"]?.value || "";
-  const tilawaRating = form.elements["tilawa_rating"]?.value || "";
-
-  const fallbackRating = hifzRating || murajaaRating || tilawaRating || "ممتاز";
-
-  const newHifzSurah = form.elements["hifz_surah"]?.value.trim() || "";
-  const newMurajaaSurah = form.elements["murajaa_surah"]?.value.trim() || "";
-  const newTilawaSurah = form.elements["tilawa_surah"]?.value.trim() || "";
+  const recordId = `tasm_${studentId}_${dateVal}`;
 
   if (!window.appStore.tasmeea) window.appStore.tasmeea = [];
   const existingIndex = window.appStore.tasmeea.findIndex(
-    (t) => t.id === `tasm_${studentId}_${dateVal}`,
+    (t) => t.id === recordId,
   );
   const oldRecord =
     existingIndex > -1 ? window.appStore.tasmeea[existingIndex] : null;
   const previousAdminNotes = oldRecord ? oldRecord.adminNotes || "" : "";
 
-  // وقت "أول اعتماد" لكل قسم يُحفَظ مرة واحدة فقط ولا يتغيّر بتعديل لاحق (انظر نفس
-  // المنطق في saveTasmeeaSection) - حتى لا يتأثر ترتيب "أول 15" في شاشة العرض
-  const carryOrderAt = (oldVal, newVal, oldOrderAt) => {
-    if (!newVal) return null;
-    if (oldVal && oldOrderAt) return oldOrderAt;
-    return Date.now();
-  };
+  const record = oldRecord
+    ? { ...oldRecord }
+    : {
+        id: recordId,
+        studentId: studentId,
+        circleId: circleId,
+        date: dateVal,
+        hifzSurah: "",
+        hifzRating: "",
+        murajaaSurah: "",
+        murajaaRating: "",
+        tilawaSurah: "",
+        tilawaRating: "",
+        rating: "",
+        studentNotes: "",
+        adminNotes: "",
+        nextHifz: "",
+        nextMurajaa: "",
+        nextTilawa: "",
+      };
 
-  const tasmeeaData = {
-    id: `tasm_${studentId}_${dateVal}`,
+  // الملاحظات تُحفظ دائماً. والأقسام: فقط ما عدّله المعلمة بيده (المقرر المرحَّل الذي لم يلمسه لا
+  // يُعتمد)، والقسم المتوقف يبقى كما هو. ولا يُضاف تقدير "ممتاز" تلقائياً
+  const patch = {
+    id: recordId,
     studentId: studentId,
     circleId: circleId,
     date: dateVal,
-    hifzSurah: newHifzSurah,
-    hifzRating: hifzRating,
-    hifzOrderAt: carryOrderAt(
-      oldRecord?.hifzSurah,
-      newHifzSurah,
-      oldRecord?.hifzOrderAt,
-    ),
-    murajaaSurah: newMurajaaSurah,
-    murajaaRating: murajaaRating,
-    murajaaOrderAt: carryOrderAt(
-      oldRecord?.murajaaSurah,
-      newMurajaaSurah,
-      oldRecord?.murajaaOrderAt,
-    ),
-    tilawaSurah: newTilawaSurah,
-    tilawaRating: tilawaRating,
-    tilawaOrderAt: carryOrderAt(
-      oldRecord?.tilawaSurah,
-      newTilawaSurah,
-      oldRecord?.tilawaOrderAt,
-    ),
-    rating: fallbackRating,
-    studentNotes: form.elements["student_notes"]?.value.trim() || "",
-    adminNotes: form.elements["admin_notes"]?.value.trim() || "",
-    nextHifz: form.elements["next_hifz"]?.value.trim() || "",
-    nextMurajaa: form.elements["next_murajaa"]?.value.trim() || "",
-    nextTilawa: form.elements["next_tilawa"]?.value.trim() || "",
     updatedBy: isAdmin ? "admin" : "teacher",
-    updatedAt: Date.now(),
   };
+  // الملاحظتان: تُرسلان فقط إن عُدّلتا، حتى لا تُمسح ملاحظة كتبها غيره ولم تصل لهذا الجوال
+  [
+    ["student_notes", "studentNotes"],
+    ["admin_notes", "adminNotes"],
+  ].forEach(([name, field]) => {
+    const el = form.elements[name];
+    if (!el) return;
+    const val = el.value.trim();
+    if (isFormFieldEdited(el)) {
+      patch[field] = val;
+      record[field] = val;
+    }
+  });
+  const approvedLabels = [];
+  Object.keys(window.TASMEEA_SECTION_FIELDS).forEach((section) => {
+    const f = window.TASMEEA_SECTION_FIELDS[section];
+    if (record[f.stopped] === true) return;
+    const els = [`${section}_surah`, `${section}_rating`, `next_${section}`]
+      .map((n) => form.elements[n])
+      .filter(Boolean);
+    const edited = els.some((el) => !el.disabled && isFormFieldEdited(el));
+    if (!edited) return;
+    const surah = form.elements[`${section}_surah`]?.value.trim() || "";
+    const rating = form.elements[`${section}_rating`]?.value || "";
+    const next = form.elements[`next_${section}`]?.value.trim() || "";
+    const orderAt = !surah
+      ? null
+      : record[f.surah] && record[f.order]
+        ? record[f.order]
+        : Date.now();
+    record[f.surah] = patch[f.surah] = surah;
+    record[f.rating] = patch[f.rating] = rating;
+    record[f.next] = patch[f.next] = next;
+    record[f.order] = patch[f.order] = orderAt;
+    approvedLabels.push(f.label);
+  });
+  record.updatedBy = patch.updatedBy;
+  if (approvedLabels.length) {
+    record.rating = patch.rating =
+      record.hifzRating || record.murajaaRating || record.tilawaRating || "";
+  }
 
   if (existingIndex > -1) {
-    window.appStore.tasmeea[existingIndex] = tasmeeaData;
+    window.appStore.tasmeea[existingIndex] = record;
   } else {
-    window.appStore.tasmeea.push(tasmeeaData);
+    window.appStore.tasmeea.push(record);
   }
 
   if (typeof saveToCloud === "function") {
-    saveToCloud("tasmeea", tasmeeaData.id, tasmeeaData);
+    // السجل الموجود: تُرسل الحقول التي تغيّرت فقط، حتى لا تُكتب نسخة الجوال القديمة فوق ما اعتمده
+    // غيره لنفس الطالبة في نفس اليوم
+    saveToCloud("tasmeea", recordId, patch);
   }
   if (typeof saveLocalStore === "function") saveLocalStore();
 
-  // توثيق حركة رصد/تعديل المقرر والتسميع
   if (typeof window.logTeacherActivity === "function") {
     const student = (window.appStore?.students || []).find(
       (s) => s.id === studentId,
     );
     const stuName = student ? student.name : "طالبة";
-    const actionName = isAdmin ? "تعديل مقرر (إدارة)" : "رصد تسميع";
-
-    window.logTeacherActivity(
-      actionName,
-      `رصد وتحديث مقرر الطالبة (${stuName}) - حفظ: ${tasmeeaData.hifzSurah || "—"} (${tasmeeaData.hifzRating || "—"}) | مراجعة: ${tasmeeaData.murajaaSurah || "—"} | تلاوة: ${tasmeeaData.tilawaSurah || "—"}`,
-      user.name,
-      getCircleNameTasmeea(circleId),
-    );
+    if (approvedLabels.length) {
+      const actionName = isAdmin ? "تعديل مقرر (إدارة)" : "رصد تسميع";
+      window.logTeacherActivity(
+        actionName,
+        `رصد وتحديث مقرر الطالبة (${stuName}) - حفظ: ${record.hifzSurah || "—"} (${record.hifzRating || "—"}) | مراجعة: ${record.murajaaSurah || "—"} | تلاوة: ${record.tilawaSurah || "—"}`,
+        user?.name || actionName,
+        getCircleNameTasmeea(circleId),
+      );
+    } else {
+      window.logTeacherActivity(
+        "حفظ ملاحظات",
+        `حفظ ملاحظات الطالبة (${stuName}) دون اعتماد أي قسم`,
+        user?.name || (isAdmin ? "المديرة" : "المعلمة"),
+        getCircleNameTasmeea(circleId),
+      );
+    }
   }
 
   if (
-    tasmeeaData.adminNotes &&
-    tasmeeaData.adminNotes !== previousAdminNotes &&
+    record.adminNotes &&
+    record.adminNotes !== previousAdminNotes &&
     typeof window.sendAdminPushNotification === "function"
   ) {
     const student = (window.appStore?.students || []).find(
@@ -730,10 +1700,15 @@ function saveStudentTasmeea(e, studentId) {
     const stuName = student ? student.name : "طالبة";
     window.sendAdminPushNotification(
       "📝 ملاحظة معلمة جديدة",
-      `ملاحظة من المعلمة بخصوص الطالبة (${stuName}): ${tasmeeaData.adminNotes}`,
+      `ملاحظة من المعلمة بخصوص الطالبة (${stuName}): ${record.adminNotes}`,
     );
   }
 
-  alert("✅ تم حفظ التسميع واعتماد خطة المقررات بنجاح!");
+  markTasmeeaFieldsClean(studentId);
+  alert(
+    approvedLabels.length
+      ? `✅ تم حفظ الملاحظات، واعتماد: ${approvedLabels.join("، ")}.`
+      : "✅ تم حفظ الملاحظات.\n(لم يُعتمد أي قسم — لاعتماد الحفظ أو المراجعة أو التلاوة استخدمي زر «اعتماد» الخاص بكل قسم)",
+  );
   renderTasmeeaStudents();
 }
