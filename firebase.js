@@ -820,7 +820,7 @@ window.autoMigrateLocalDataToCloud = async function () {
 // فيه (والقاعدة مفتوحة للكتابة) كان يُدخلها في إعادة تحميل لا تتوقف.
 // عند رفع نسخة جديدة: يُغيَّر الرقم في 3 أماكن معاً: هنا، وفي version.json، وفي ?v= في index.html
 // ==========================================================================
-const APP_BUILD_VERSION = "2026-12-06-02";
+const APP_BUILD_VERSION = "2026-12-20-01";
 window.APP_BUILD_VERSION = APP_BUILD_VERSION;
 
 // مقارنة رقمين بصيغة السنة-الشهر-اليوم-الرقم: موجب إن كان الأول أحدث

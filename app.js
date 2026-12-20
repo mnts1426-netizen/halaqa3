@@ -1406,7 +1406,18 @@ function checkSavedSession() {
   }
 }
 
+// حلقة "مستثناة من التميز" (تختارها المديرة من تعديل الحلقة): طالباتها (حسب حلقتهن الأساسية) لا
+// يُحسب لهن أي تميز إطلاقاً، لا في الشاشة ولا لوحة المتميزات ولا صفحة الطالبة ولا التقارير. التميز
+// يُحسب ولا يُخزَّن، فيختفي تميزهن السابق أيضاً
+window.isStudentTamayuzExcluded = function (studentId) {
+  const s = (window.appStore?.students || []).find((x) => x.id === studentId);
+  if (!s || !s.circleId) return false;
+  const c = (window.appStore?.circles || []).find((x) => x.id === s.circleId);
+  return !!(c && c.excludeTamayuz === true);
+};
+
 function checkStudentCurrentWeekTamayuz(studentId, weekOffset = 0) {
+  if (window.isStudentTamayuzExcluded(studentId)) return false;
   const now = new Date();
   const dayOfWeek = now.getDay();
   const sunday = new Date(now);
