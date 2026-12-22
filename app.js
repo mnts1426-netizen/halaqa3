@@ -31,9 +31,9 @@ window.DEFAULT_SETTINGS = {
   orgName: "دار المُهتدية النسائية",
   subTitle: "جامع الهدى",
   directorName: "المديرة",
-  logoNew: "logo12.jpeg",
+  logoNew: "report_logo_left.png",
   logoOld: "",
-  logoLogin: "logo111.png",
+  logoLogin: "report_logo_left.png",
   headerFontSize: "13px",
   location: "",
   radius: 50,
@@ -1291,9 +1291,12 @@ function applyAppIdentity() {
   const settings = window.appStore?.settings || window.DEFAULT_SETTINGS;
   const orgName = settings.orgName || "دار المُهتدية النسائية";
   const mosqueName = settings.subTitle || "جامع الهدى";
-  const logoNew = settings.logoNew || "logo12.jpeg";
+  // شعار الدار في كل الموقع (البند 18)، إلا إن رفعت الإدارة شعاراً خاصاً
+  const logoNew = /^(logo12\.jpeg|logo111\.png)?$/.test(settings.logoNew || "")
+    ? "report_logo_left.png"
+    : settings.logoNew;
   const logoOld = settings.logoOld || "";
-  const logoLogin = "logo111.png"; // تثبيت الشعار المعتمد لشاشة الدخول
+  const logoLogin = "report_logo_left.png"; // شعار الدار لشاشة الدخول
   const directorName = settings.directorName || "المديرة";
   const location = settings.location || "";
   const radius = settings.radius || 50;
@@ -1379,6 +1382,12 @@ window.isStudentTamayuzExcluded = function (studentId) {
 };
 
 function checkStudentCurrentWeekTamayuz(studentId, weekOffset = 0) {
+  // نفس الشروط مع تعديلات المدير اليدوية لكل أسبوع
+  if (typeof window.tamayuzWeekCheck === "function")
+    return window.tamayuzWeekCheck(
+      studentId,
+      weekOffset > 0 ? "w_" + weekOffset : "current",
+    );
   if (window.isStudentTamayuzExcluded(studentId)) return false;
   const now = new Date();
   const dayOfWeek = now.getDay();
@@ -1956,7 +1965,7 @@ function renderStudentData() {
   const container = document.getElementById("view-student-home");
   if (!container) return;
 
-  const logoTransparent = "logo111.png";
+  const logoTransparent = "report_logo_left.png";
 
   const hasTamayuz = Boolean(isDistinguishedThisWeek);
   const hasTests = studentTests.length > 0;
@@ -2763,7 +2772,7 @@ window.openTasmeeaDetailsModal = function (type) {
   }
 
   if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted p-4">لا توجد بيانات لهذه القائمة في هذا التاريخ</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="text-center text-muted p-4">لا توجد بيانات لهذه القائمة في هذا التاريخ</td></tr>`;
   } else {
     let html = "";
     list.forEach((s, idx) => {
@@ -2784,9 +2793,11 @@ window.openTasmeeaDetailsModal = function (type) {
           <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleName)}</span></td>
           <td>${statusBadge}</td>
           <td>${tasmeeaSectionDisplay(tasm, "hifz", "—")}</td>
+          <td>${tasmRatingBadgeHtml(tasm, "hifz")}</td>
           <td>${tasmeeaSectionDisplay(tasm, "murajaa", "—")}</td>
+          <td>${tasmRatingBadgeHtml(tasm, "murajaa")}</td>
           <td>${tasmeeaSectionDisplay(tasm, "tilawa", "—")}</td>
-          <td><span class="badge badge-active">${escapeHtml(tasm.rating || tasm.hifzRating) || "—"}</span></td>
+          <td>${tasmRatingBadgeHtml(tasm, "tilawa")}</td>
           <td>${escapeHtml(tasm.studentNotes || tasm.adminNotes) || "—"}</td>
         </tr>
       `;
@@ -3803,4 +3814,30 @@ window.saveMyLook = function () {
   closeMyLook(true);
   applyMyLook();
   alert("✅ تم حفظ مظهركِ. يظهر لكِ وحدكِ في كل دخول.");
+};
+
+// «سمّعوا» (البند 1): تقدير كل قسم وحده (الدرس الجديد، المراجعة، التلاوة) بدل تقدير عام
+window.tasmRatingBadgeHtml = function (tasm, section) {
+  if (!tasm) return "—";
+  if (
+    typeof isTasmeeaSectionStopped === "function" &&
+    isTasmeeaSectionStopped(tasm, section)
+  )
+    return "—";
+  const field = {
+    hifz: "hifzRating",
+    murajaa: "murajaaRating",
+    tilawa: "tilawaRating",
+  }[section];
+  let v = String((field && tasm[field]) || "").trim();
+  if (!v && section === "hifz") v = String(tasm.rating || "").trim();
+  if (!v || v === "—" || v === "-") return "—";
+  const color = v.includes("ممتاز")
+    ? "#2e7d32"
+    : v.includes("جيد جد")
+      ? "#1565c0"
+      : v === "جيد"
+        ? "#b78103"
+        : "#c62828";
+  return `<span class="badge" style="background:${color}; color:#fff;">${escapeHtml(v)}</span>`;
 };

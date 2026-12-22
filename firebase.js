@@ -250,9 +250,9 @@ const SAFE_DEFAULT_SETTINGS = window.DEFAULT_SETTINGS || {
   orgName: "دار المُهتدية النسائية",
   subTitle: "جامع الهدى",
   directorName: "المديرة",
-  logoNew: "logo12.jpeg",
+  logoNew: "report_logo_left.png",
   logoOld: "",
-  logoLogin: "logo111.png",
+  logoLogin: "report_logo_left.png",
   headerFontSize: "13px",
   location: "",
 };
@@ -840,7 +840,7 @@ window.autoMigrateLocalDataToCloud = async function () {
 // فيه (والقاعدة مفتوحة للكتابة) كان يُدخلها في إعادة تحميل لا تتوقف.
 // عند رفع نسخة جديدة: يُغيَّر الرقم في 3 أماكن معاً: هنا، وفي version.json، وفي ?v= في index.html
 // ==========================================================================
-const APP_BUILD_VERSION = "2026-12-22-02";
+const APP_BUILD_VERSION = "2026-12-22-03";
 window.APP_BUILD_VERSION = APP_BUILD_VERSION;
 
 // مقارنة رقمين بصيغة السنة-الشهر-اليوم-الرقم: موجب إن كان الأول أحدث
@@ -1243,6 +1243,14 @@ function setupRealtimeCloudSync() {
                 !Array.isArray(firstPlace)
                   ? firstPlace
                   : {};
+              // التحكم الكامل في التميز وأقسام الشاشة والكؤوس لكل أسبوع (دفعة 2026-12-22)
+              const scrObj = (v) =>
+                v && typeof v === "object" && !Array.isArray(v) ? v : {};
+              window.appStore.tamayuzOverrides = scrObj(items[0]?.tamayuzOverrides);
+              window.appStore.trophyByWeek = scrObj(items[0]?.trophyByWeek);
+              window.appStore.screenSlides = scrObj(items[0]?.screenSlides);
+              const scrWeek = parseInt(items[0]?.screenTamayuzWeek, 10);
+              window.appStore.screenTamayuzWeek = scrWeek >= 1 ? scrWeek : 0;
             } else {
               window.appStore[colName] = items;
             }
