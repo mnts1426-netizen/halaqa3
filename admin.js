@@ -1805,6 +1805,100 @@ window.switchTeacherSubTab = function (tab) {
   }
 };
 
+// ===== وظائف الموظفين: القائمة في الإعدادات (يضيف عليها المديرة)، وتُختار لكل شخص =====
+const DEFAULT_STAFF_ROLES = ["مديرة", "إدارية", "معلمة", "مساعدة معلمة", "مدربة", "حارس"];
+const DEFAULT_TEACHER_JOB_ROLE = "معلمة";
+window.getStaffRoles = function () {
+  const saved = window.appStore?.settings?.staffRoles;
+  const list =
+    Array.isArray(saved) && saved.length ? saved : DEFAULT_STAFF_ROLES;
+  return list.map((r) => String(r || "").trim()).filter(Boolean);
+};
+window.getTeacherJobRole = function (t) {
+  return (t && String(t.jobRole || "").trim()) || DEFAULT_TEACHER_JOB_ROLE;
+};
+function staffRoleOptionsHtml(selected) {
+  const roles = getStaffRoles();
+  const sel = String(selected || "").trim() || DEFAULT_TEACHER_JOB_ROLE;
+  const list = roles.includes(sel) ? roles : [...roles, sel];
+  return list
+    .map(
+      (r) =>
+        `<option value="${escapeHtml(r)}" ${r === sel ? "selected" : ""}>${escapeHtml(r)}</option>`,
+    )
+    .join("");
+}
+window.renderStaffRolesCard = function () {
+  const box = document.getElementById("staff-roles-list");
+  if (!box) return;
+  const used = new Map();
+  (window.appStore?.teachers || []).forEach((t) => {
+    const r = getTeacherJobRole(t);
+    used.set(r, (used.get(r) || 0) + 1);
+  });
+  box.innerHTML = getStaffRoles()
+    .map(
+      (r, i) =>
+        `<span style="display:inline-flex; align-items:center; gap:6px; background:var(--bg-soft-panel, #f6f1e7); border:1px solid var(--border-color, #e0d6c3); border-radius:999px; padding:4px 6px 4px 12px; font-weight:700;">${escapeHtml(r)} <small class="text-muted">(${used.get(r) || 0})</small><button type="button" title="حذف" onclick="removeStaffRole(${i})" style="border:none; background:#f3dede; color:#c62828; border-radius:50%; width:22px; height:22px; cursor:pointer; font-weight:900; line-height:1;">×</button></span>`,
+    )
+    .join("");
+};
+function saveStaffRolesList(list) {
+  if (!window.appStore.settings) window.appStore.settings = {};
+  window.appStore.settings.staffRoles = list;
+  // يُرسل الحقل وحده دمجاً فلا يمس بقية الإعدادات
+  if (typeof saveToCloud === "function")
+    saveToCloud("settings", "main_settings", { staffRoles: list });
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderStaffRolesCard();
+}
+window.addStaffRole = function () {
+  if (window.currentUser?.role !== window.ROLES.ADMIN) {
+    alert("⚠️ إدارة الوظائف متاحة للمديرة فقط.");
+    return;
+  }
+  const input = document.getElementById("staff-role-new");
+  const name = String(input?.value || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 30);
+  if (!name) {
+    alert("اكتب اسم الوظيفة أولاً.");
+    return;
+  }
+  const roles = getStaffRoles();
+  if (roles.includes(name)) {
+    alert("هذه الوظيفة موجودة.");
+    return;
+  }
+  saveStaffRolesList([...roles, name]);
+  if (input) input.value = "";
+};
+window.removeStaffRole = function (index) {
+  if (window.currentUser?.role !== window.ROLES.ADMIN) {
+    alert("⚠️ إدارة الوظائف متاحة للمديرة فقط.");
+    return;
+  }
+  const roles = getStaffRoles();
+  const name = roles[index];
+  if (!name) return;
+  const usedBy = (window.appStore?.teachers || []).filter(
+    (t) => getTeacherJobRole(t) === name,
+  ).length;
+  if (usedBy > 0) {
+    alert(
+      `⚠️ لا يمكن حذف (${name}) لأنها وظيفة (${usedBy}) من الموظفين. غيّر وظيفتهم أولاً.`,
+    );
+    return;
+  }
+  if (roles.length <= 1) {
+    alert("⚠️ لا بد من وظيفة واحدة على الأقل.");
+    return;
+  }
+  if (!confirm(`حذف الوظيفة (${name}) من القائمة؟`)) return;
+  saveStaffRolesList(roles.filter((r, i) => i !== index));
+};
+
 window.renderTeachersTable = function () {
   const tbody = document.getElementById("teachers-table-body");
   if (!tbody) return;
@@ -1845,7 +1939,7 @@ window.renderTeachersTable = function () {
 
     html += `
       <tr>
-        <td style="font-weight: 700;">${escapeHtml(t.name)} ${financeBadge}</td>
+        <td style="font-weight: 700;">${escapeHtml(t.name)} ${financeBadge} <span class="badge" style="background:#eef3f6; color:#37515f; font-size:0.72rem; font-weight:700;">${escapeHtml(getTeacherJobRole(t))}</span></td>
         <td>${escapeHtml(t.phone) || "—"}</td>
         <td><span style="font-weight: 600; color: var(--text-dark);">${escapeHtml(circleNamesStr)}</span></td>
         <td dir="ltr" class="text-muted" style="text-align: right;">${formatHijriInText(t.lastLogin) || "لم يدخل بعد"}</td>
@@ -1872,6 +1966,8 @@ window.openModalAddTeacher = function () {
   if (nameEl) nameEl.value = "";
   if (phoneEl) phoneEl.value = "";
   if (finCb) finCb.checked = false;
+  const roleSel = document.getElementById("teach-job-role");
+  if (roleSel) roleSel.innerHTML = staffRoleOptionsHtml(DEFAULT_TEACHER_JOB_ROLE);
 
   const container = document.getElementById(
     "teacher-circles-checkbox-container",
@@ -1922,6 +2018,9 @@ window.handleAddTeacher = function (e) {
     name: name,
     phone: phone,
     isFinance: isFinance,
+    jobRole:
+      (document.getElementById("teach-job-role")?.value || "").trim() ||
+      DEFAULT_TEACHER_JOB_ROLE,
     status: "active",
     lastLogin: "لم يدخل بعد",
     createdAt: Date.now(),
@@ -1996,6 +2095,8 @@ window.openModalEditTeacher = function (teacherId) {
 
   const finCb = document.getElementById("edit-teach-is-finance");
   if (finCb) finCb.checked = Boolean(teacher.isFinance);
+  const editRoleSel = document.getElementById("edit-teach-job-role");
+  if (editRoleSel) editRoleSel.innerHTML = staffRoleOptionsHtml(getTeacherJobRole(teacher));
 
   const container = document.getElementById(
     "edit-teacher-circles-checkbox-container",
@@ -2058,6 +2159,10 @@ window.handleSaveTeacherEdit = function (e) {
   teacher.name = name;
   teacher.phone = phone;
   teacher.isFinance = isFinance;
+  const jobRoleVal = (
+    document.getElementById("edit-teach-job-role")?.value || ""
+  ).trim();
+  if (jobRoleVal) teacher.jobRole = jobRoleVal;
 
   let userRec = (window.appStore?.users || []).find(
     (u) =>
@@ -2244,7 +2349,7 @@ window.renderTeachersAttendanceTable = function () {
     html += `
       <tr style="${t.isDirector ? "background: #fdfbf7;" : ""}">
         <td style="text-align: center;">${idx + 1}</td>
-        <td style="font-weight: 800; color: ${t.isDirector ? "var(--primary-brown)" : "inherit"};">${t.name}</td>
+        <td style="font-weight: 800; color: ${t.isDirector ? "var(--primary-brown)" : "inherit"};">${escapeHtml(t.name)}${t.status === "suspended" ? ' <span class="badge" style="background:#9e9e9e; color:#fff; font-size:0.7rem;">موقوفة</span>' : ""}</td>
         <td><span style="font-weight: 600; color: var(--text-dark);">${circleNames}</span></td>
         <td>${record.time ? `🕒 ${record.time}` : '<span class="text-muted">لم يُرصد بعد</span>'}</td>
         <td>
@@ -2254,7 +2359,7 @@ window.renderTeachersAttendanceTable = function () {
             <option value="absent" ${record.status === "absent" ? "selected" : ""}>🔴 غائبة</option>
             <option value="late" ${record.status === "late" ? "selected" : ""}>🟡 متأخرة</option>
             <option value="excused" ${record.status === "excused" ? "selected" : ""}>🔵 مستأذنة</option>
-          </select>
+          </select>${teacherAttendanceExtraNoteHtml(t.id, dateVal, record.status)}
         </td>
         <td>
           <input type="text" class="form-control" placeholder="ملاحظة إدارية..." value="${escapeHtml(record.notes)}" onchange="updateTeacherAttendanceNotes('${t.id}', this.value)">
@@ -2338,6 +2443,143 @@ window.updateTeacherAttendanceNotes = function (teacherId, notesVal) {
   if (typeof saveToCloud === "function")
     saveToCloud("teacherAttendance", record.id, record);
   if (typeof saveLocalStore === "function") saveLocalStore();
+};
+
+// تنبيه تحت حالة الحضور: هل هذا اليوم زائد على أيام دوام الشخص في أسبوعه (فلا يُدفع إلا باعتماده في المسير)
+function teacherAttendanceExtraNoteHtml(teacherId, dateVal, status) {
+  if (status !== "present" && status !== "late") return "";
+  const month = String(dateVal || "").slice(0, 7);
+  if (!isPayrollV2Month(month)) return "";
+  try {
+    const row = computePayrollRowV2(
+      teacherId,
+      month,
+      getPayrollRecord(teacherId, month),
+    );
+    const canOpen = isFinanceAdminUser();
+    const open = canOpen
+      ? ` role="button" style="cursor:pointer; text-decoration:underline; font-size:0.74rem; font-weight:700; margin-top:3px; color:#6a1b9a;" onclick="openPayrollExtraDays('local', '${escapeHtml(String(teacherId))}', '${month}')"`
+      : ' style="font-size:0.74rem; font-weight:700; margin-top:3px; color:#6a1b9a;"';
+    if (row.extraPendingDates.includes(dateVal))
+      return `<div${open} title="هذا اليوم زائد على أيام دوامها في الأسبوع">➕ يوم إضافي: بانتظار الاعتماد في المسير</div>`;
+    if (row.extraApprovedDates.includes(dateVal))
+      return `<div${open}>✅ يوم إضافي معتمد في المسير</div>`;
+    if (row.extraRejectedDates.includes(dateVal))
+      return `<div${open}>✖️ يوم إضافي غير معتمد في المسير</div>`;
+  } catch (e) {}
+  return "";
+}
+
+// أزرار التحضير الجماعي: حضور الكل، غياب الكل، استئذان الكل، إلغاء التحديد. تُغيّر حالة كل
+// المعلمات والمديرة (غير الموقوفين) في اليوم المختار بعد التأكيد، بما فيها الحالات المسجلة سابقاً.
+// يُرسل لكل سجل حالته ووقته فقط دمجاً، فتبقى ملاحظاته كما هي
+window.bulkSetTeachersAttendance = async function (status) {
+  if (window.currentUser?.role !== window.ROLES.ADMIN) {
+    alert("⚠️ هذه الأزرار متاحة للمديرة فقط.");
+    return;
+  }
+  const labels = {
+    present: "🟢 حاضرة",
+    absent: "🔴 غائبة",
+    excused: "🔵 مستأذنة",
+    "": "— لم يحدد —",
+  };
+  if (!Object.prototype.hasOwnProperty.call(labels, status)) return;
+  const dateVal =
+    document.getElementById("teacher-attendance-date-select")?.value ||
+    new Date().toISOString().split("T")[0];
+  const nowTime = new Date().toLocaleTimeString("ar-SA", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const allTeachers = window.appStore?.teachers || [];
+  const teachers = allTeachers.filter((t) => t.status !== "suspended");
+  const suspendedCount = allTeachers.length - teachers.length;
+  const people = [{ id: "admin_main" }, ...teachers];
+  const dayLabel =
+    typeof formatHijriDate === "function" ? formatHijriDate(dateVal) : dateVal;
+  const note =
+    status === "present" && isPayrollV2Month(dateVal.slice(0, 7))
+      ? "\n\nملاحظة: من تتجاوز بهذا اليوم أيام دوامها في الأسبوع يُحسب لها يوماً إضافياً لا يُدفع إلا باعتمادكِ في المسير."
+      : "";
+  if (
+    !confirm(
+      `تغيير حالة الجميع (${people.length}) في يوم (${dayLabel}) إلى (${labels[status]})؟\nأي حالة مسجّلة سابقاً لهم في هذا اليوم ستُستبدل.` +
+        (suspendedCount ? `\n(${suspendedCount}) موقوفات لا تتغير حالتهم.` : "") +
+        note,
+    )
+  )
+    return;
+
+  // حالات هذا اليوم من الخادم أولاً (قد يكون سجّلها أحدهم بنفسه من جهاز آخر)، ليبقى وقت حضوره
+  try {
+    if (typeof dbFirestore === "undefined" || !dbFirestore)
+      throw new Error("offline");
+    const snap = await Promise.race([
+      dbFirestore
+        .collection("teacherAttendance")
+        .where("date", "==", dateVal)
+        .get(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+    ]);
+    mergeCloudItemsIntoLocal(
+      "teacherAttendance",
+      snap.docs.map(cloudDocToLocalItem),
+      null,
+    );
+  } catch (e) {
+    alert(
+      "📶 تعذّر التأكد من حالات هذا اليوم في الخادم الآن، فلم يُغيَّر شيء. تأكد من الإنترنت ثم أعد المحاولة.",
+    );
+    return;
+  }
+
+  if (!window.appStore.teacherAttendance)
+    window.appStore.teacherAttendance = [];
+  let changed = 0;
+  people.forEach((t) => {
+    const recordId = `t_att_${t.id}_${dateVal}`;
+    const record = window.appStore.teacherAttendance.find(
+      (a) => a.id === recordId,
+    );
+    const prevStatus = (record && record.status) || "";
+    if (prevStatus === status) return;
+    // الحاضر يبقى وقت حضوره إن كان مسجلاً، وغيره بلا وقت
+    const keepTime =
+      status === "present" &&
+      record &&
+      record.time &&
+      (prevStatus === "present" || prevStatus === "late");
+    const time = status === "present" ? (keepTime ? record.time : nowTime) : "";
+    const patch = {
+      id: recordId,
+      teacherId: t.id,
+      date: dateVal,
+      time,
+      status,
+      updatedBy: "admin",
+    };
+    if (record) Object.assign(record, patch);
+    else
+      window.appStore.teacherAttendance.push({
+        ...patch,
+        notes: "تحديد جماعي من الإدارة",
+        createdAt: Date.now(),
+      });
+    if (!record) patch.notes = "تحديد جماعي من الإدارة";
+    if (typeof saveToCloud === "function")
+      saveToCloud("teacherAttendance", recordId, patch);
+    changed++;
+  });
+
+  if (typeof saveLocalStore === "function") saveLocalStore();
+  renderTeachersAttendanceTable();
+  alert(
+    `✅ تم تغيير حالة (${changed}) إلى (${labels[status]}).` +
+      (people.length - changed
+        ? `\nو(${people.length - changed}) حالتهم كذلك أصلاً.`
+        : ""),
+  );
 };
 
 window.markAllTeachersPresent = async function () {
@@ -5469,7 +5711,7 @@ window.handleSaveOrgSettings = function (e) {
     logoLogin: "logo111.png",
   };
 
-  window.appStore.settings = newSettings;
+  window.appStore.settings = { ...(window.appStore.settings || {}), ...newSettings };
   if (typeof saveToCloud === "function") {
     saveToCloud("settings", "main_settings", newSettings);
   }
@@ -6265,6 +6507,53 @@ function getPayrollWorkDays(teacherId, month, payrollList) {
   return r.fiveDays ? 5 : 4;
 }
 
+// اليوم المحدد لمن يداوم يوماً واحداً في الأسبوع (0 الأحد ... 6 السبت)، من سجل أيام الدوام نفسه
+// (آخر شهر حُدِّدت فيه حتى هذا الشهر). إن لم يُحدَّد يوم يُحسب أول يوم يحضره في الأسبوع كالسابق
+const PAYROLL_WEEKDAY_NAMES = [
+  "الأحد",
+  "الإثنين",
+  "الثلاثاء",
+  "الأربعاء",
+  "الخميس",
+  "الجمعة",
+  "السبت",
+];
+function getPayrollWorkDay(teacherId, month, payrollList) {
+  const recs = (payrollList || window.appStore.payroll || []).filter(
+    (p) =>
+      p &&
+      p.teacherId === teacherId &&
+      String(p.month || "") <= month &&
+      (payrollHasNum(p.workDays) || typeof p.fiveDays === "boolean"),
+  );
+  if (recs.length === 0) return null;
+  recs.sort((a, b) => String(b.month).localeCompare(String(a.month)));
+  const r = recs[0];
+  if (!payrollHasNum(r.workDays) || Math.round(parseFloat(r.workDays)) !== 1)
+    return null;
+  if (!payrollHasNum(r.workDay)) return null;
+  const d = Math.round(parseFloat(r.workDay));
+  return d >= 0 && d <= 6 ? d : null;
+}
+
+function payrollWorkDaySelectHtml(selected, attrs) {
+  let opts = `<option value="" ${selected === null || selected === undefined ? "selected" : ""}>أي يوم</option>`;
+  PAYROLL_WEEKDAY_NAMES.forEach((n, i) => {
+    opts += `<option value="${i}" ${i === selected ? "selected" : ""}>${n}</option>`;
+  });
+  return `<select class="form-control" title="اليوم الذي يداوم فيه" style="width:auto; min-width:92px; display:inline-block; font-weight:700; margin-inline-start:4px;" ${attrs}>${opts}</select>`;
+}
+
+function payrollDaysLabelOf(row) {
+  if (!row.v2) return row.fiveDays ? "5 أيام" : "4 أيام";
+  return (
+    payrollWorkDaysLabel(row.workDaysPerWeek) +
+    (row.workDay !== null && row.workDay !== undefined
+      ? ` (${PAYROLL_WEEKDAY_NAMES[row.workDay]})`
+      : "")
+  );
+}
+
 function payrollWorkDaysLabel(n) {
   if (n === 1) return "يوم واحد";
   if (n === 2) return "يومان";
@@ -6274,6 +6563,8 @@ function payrollWorkDaysLabel(n) {
 function computePayrollRowV2(teacherId, month, rec, attendanceList, payrollList) {
   rec = rec || {};
   const perWeek = getPayrollWorkDays(teacherId, month, payrollList);
+  const fixedDay =
+    perWeek === 1 ? getPayrollWorkDay(teacherId, month, payrollList) : null;
   const dates = payrollMonthDates(month);
   const monthStart = dates[0];
   const monthEnd = dates[dates.length - 1];
@@ -6318,7 +6609,8 @@ function computePayrollRowV2(teacherId, month, rec, attendanceList, payrollList)
     if (st === "present" || st === "late") {
       weekCount++;
       if (ds < monthStart) continue;
-      if (weekCount <= perWeek) present++;
+      if (fixedDay !== null ? d.getDay() === fixedDay : weekCount <= perWeek)
+        present++;
       else if (approvals[ds] === true) extraApprovedDates.push(ds);
       else if (approvals[ds] === false) extraRejectedDates.push(ds);
       else extraPendingDates.push(ds);
@@ -6327,10 +6619,19 @@ function computePayrollRowV2(teacherId, month, rec, attendanceList, payrollList)
     }
   }
 
-  const workdays = Math.round((perWeek * dates.length) / 7);
+  // من له يوم محدد: أيام دوام الشهر عدد ذلك اليوم فيه، وإلا نسبة أيامه من أيام الشهر
+  const dowOf = (ds) => new Date(ds + "T00:00:00").getDay();
+  const workdays =
+    fixedDay !== null
+      ? dates.filter((ds) => dowOf(ds) === fixedDay).length
+      : Math.round((perWeek * dates.length) / 7);
   const elapsed = dates.filter((ds) => ds <= todayStr).length;
   const expectedToDate =
-    elapsed >= dates.length ? workdays : Math.round((perWeek * elapsed) / 7);
+    fixedDay !== null
+      ? dates.filter((ds) => ds <= todayStr && dowOf(ds) === fixedDay).length
+      : elapsed >= dates.length
+        ? workdays
+        : Math.round((perWeek * elapsed) / 7);
   const absent = Math.max(0, expectedToDate - present - excused);
 
   const base = getPayrollBaseSalary(teacherId, month, rec, payrollList);
@@ -6342,6 +6643,7 @@ function computePayrollRowV2(teacherId, month, rec, attendanceList, payrollList)
   return {
     v2: true,
     workDaysPerWeek: perWeek,
+    workDay: fixedDay,
     fiveDays: perWeek === 5,
     workdays,
     present,
@@ -6452,20 +6754,23 @@ window.renderPayrollTable = function () {
     .map((t) => {
       const rec = getPayrollRecord(t.id, month);
       const row = computePayrollRow(t.id, month, rec);
-      const daysLabel = row.v2
-        ? payrollWorkDaysLabel(row.workDaysPerWeek)
-        : row.fiveDays
-          ? "5 أيام"
-          : "4 أيام";
+      const daysLabel = payrollDaysLabelOf(row);
       return `
       <tr style="${t.isDirector ? "background: #fdfbf7;" : ""}">
         <td style="font-weight:800; text-align:right; color:${t.isDirector ? "var(--primary-brown)" : "inherit"};">${escapeHtml(t.name || "")}</td>
+        <td style="white-space:nowrap;">${t.isDirector ? "مديرة" : escapeHtml(getTeacherJobRole(t))}</td>
         <td style="text-align:center; white-space:nowrap;">${
           row.v2
             ? payrollWorkDaysSelectHtml(
                 row.workDaysPerWeek,
                 `onchange="savePayrollField('${t.id}', '${month}', 'workDays', this.value)"`,
-              )
+              ) +
+              (row.workDaysPerWeek === 1
+                ? payrollWorkDaySelectHtml(
+                    row.workDay,
+                    `onchange="savePayrollField('${t.id}', '${month}', 'workDay', this.value)"`,
+                  )
+                : "")
             : `<label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; font-weight:700;"><input type="checkbox" style="width:18px; height:18px; cursor:pointer;" ${row.fiveDays ? "checked" : ""} onchange="savePayrollField('${t.id}', '${month}', 'fiveDays', this.checked)"><span>${daysLabel}</span></label>`
         }</td>
         <td><input type="number" step="0.01" min="0" class="form-control" style="width:110px; display:inline-block;" value="${row.baseSalary}" ${row.baseCarried ? 'title="منقولة تلقائياً من الشهر السابق"' : ""} onchange="savePayrollField('${t.id}', '${month}', 'baseSalary', this.value)"></td>
@@ -6492,7 +6797,9 @@ window.renderPayrollTable = function () {
 // المعدَّل وحده دمجاً، فلا يمس بقية حقول المستند (ولا ما يعدّله المدير من برنامج الرجال)
 window.savePayrollField = function (teacherId, month, field, value) {
   if (
-    !["fiveDays", "workDays", "baseSalary", "bonus", "deduction"].includes(field)
+    !["fiveDays", "workDays", "workDay", "baseSalary", "bonus", "deduction"].includes(
+      field,
+    )
   )
     return;
   if (!isFinanceAdminUser()) {
@@ -6513,9 +6820,13 @@ window.savePayrollField = function (teacherId, month, field, value) {
       ? value === true || value === "true"
       : field === "workDays"
         ? Math.min(7, Math.max(1, parseInt(value, 10) || 4))
-        : field === "deduction" || field === "baseSalary"
-          ? Math.max(0, parseFloat(value) || 0)
-          : parseFloat(value) || 0;
+        : field === "workDay"
+          ? value === "" || value === null || value === undefined
+            ? null
+            : Math.min(6, Math.max(0, parseInt(value, 10) || 0))
+          : field === "deduction" || field === "baseSalary"
+            ? Math.max(0, parseFloat(value) || 0)
+            : parseFloat(value) || 0;
   rec.updatedBy = window.currentUser?.name || "";
   rec.updatedAt = Date.now();
 
@@ -6531,6 +6842,11 @@ window.savePayrollField = function (teacherId, month, field, value) {
   if (field === "baseSalary") {
     rec.baseSalarySet = true;
     patch.baseSalarySet = true;
+  }
+  // اليوم المحدد يُحفظ مع "يوم واحد" في سجل الشهر نفسه، فيُنقل معه للأشهر التالية
+  if (field === "workDay") {
+    rec.workDays = 1;
+    patch.workDays = 1;
   }
   if (typeof saveToCloud === "function") saveToCloud("payroll", id, patch);
   if (typeof saveLocalStore === "function") saveLocalStore();

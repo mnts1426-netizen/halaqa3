@@ -2465,6 +2465,8 @@ function refreshActiveView(viewId) {
     }
     if (viewId === "view-settings" && typeof renderThemePicker === "function")
       renderThemePicker();
+    if (viewId === "view-settings" && typeof renderStaffRolesCard === "function")
+      renderStaffRolesCard();
     if (
       viewId === "view-remote-tasmeea" &&
       typeof renderRemoteTasmeea === "function"
